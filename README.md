@@ -1,1 +1,119 @@
-# compta-
+# 💶 Compta — votre budget, vos comptes, vos économies
+
+Application de gestion de budget personnelle qui **relie vos comptes bancaires par API (Open Banking DSP2)**, catégorise automatiquement vos dépenses et vous montre **concrètement où vous pourriez dépenser moins**, avec un montant d'économie estimé pour chaque piste.
+
+Tout tourne sur votre ordinateur : vos données restent dans une base SQLite locale (`data/compta.db`).
+
+## Ce que fait l'application
+
+| | |
+|---|---|
+| 🏦 **Liaison bancaire** | Connexion sécurisée en lecture seule à la plupart des banques françaises et européennes via **Enable Banking** (gratuit pour vos propres comptes) ou **GoCardless**. Vous vous identifiez sur le site de votre banque ; l'application ne voit jamais vos identifiants. |
+| 📄 **Import de relevés** | CSV, OFX, QIF exportés depuis n'importe quelle banque (formats français reconnus : `;`, virgule décimale, colonnes Débit/Crédit…). Les doublons sont ignorés. |
+| 🏷️ **Catégorisation auto** | 22 catégories, plusieurs centaines de commerçants français reconnus (Carrefour, Uber Eats, Free, EDF, SNCF…). Vous corrigez une opération → une règle est créée pour les suivantes. |
+| 📊 **Analyses** | Revenus/dépenses par mois, taux d'épargne, répartition par catégorie, évolution, principaux commerçants. |
+| 🔁 **Abonnements** | Détection automatique des paiements récurrents (mensuels, annuels…), hausses de prix, prélèvements en double. |
+| 💡 **Pistes d'économies** | Abonnements inutilisés, plateformes de streaming en double, forfait mobile/box trop cher, frais bancaires, livraison de repas, petites dépenses répétées (« effet latte »), assurances et énergie à renégocier, règle 50/30/20, taux d'épargne… chaque piste avec son économie estimée par mois et par an. |
+| 🎯 **Budgets** | Plafonds par catégorie, alerte si vous êtes partis pour les dépasser, budgets suggérés à partir de vos moyennes. |
+| 🤖 **Conseiller IA** *(optionnel)* | Plan d'action personnalisé rédigé par Claude. N'envoie qu'un **résumé chiffré** (totaux par catégorie, abonnements) — jamais vos IBAN ni la liste de vos opérations. |
+
+## Démarrage rapide
+
+Prérequis : [Python 3.10+](https://www.python.org/downloads/).
+
+- **Windows** : double-cliquez sur `lancer.bat`
+- **macOS / Linux** : `./lancer.sh`
+
+Puis ouvrez <http://localhost:8000>. Cliquez sur **« Essayer avec des données de démo »** pour tout voir sans relier de compte.
+
+<details><summary>Installation manuelle</summary>
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate          # Windows : .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env               # puis complétez
+python -m uvicorn app.main:app --port 8000
+```
+</details>
+
+## Relier vos comptes bancaires
+
+### Option 1 — Enable Banking (recommandé, gratuit)
+
+Enable Banking permet à un particulier d'accéder gratuitement à **ses propres comptes** (mode « restricted », usage personnel).
+
+1. Créez un compte sur <https://enablebanking.com/cp/> et ajoutez une **application** en environnement *Production*.
+2. Choisissez l'option qui génère la clé privée : un fichier `.pem` est téléchargé. Placez-le dans `data/enablebanking.pem`.
+3. Dans les **URL de redirection** de l'application, ajoutez : `http://localhost:8000/callback/enablebanking`
+   *(si le panneau exige une adresse https, mettez celle que vous voulez, par ex. `https://localhost:8000/callback/enablebanking`, et reportez-la dans `ENABLEBANKING_REDIRECT_URL` ; après la banque, copiez l'adresse de la page affichée et collez-la dans « La banque m'a renvoyé vers une page qui ne s'affiche pas », onglet Comptes).*
+4. Pour activer l'application, Enable Banking vous demande de **lier vos comptes** depuis le panneau : faites-le pour chaque banque.
+5. Dans `.env` :
+   ```
+   ENABLEBANKING_APP_ID=<identifiant de l'application>
+   ENABLEBANKING_KEY_PATH=data/enablebanking.pem
+   ```
+6. Relancez l'application → onglet **Comptes** → choisissez votre banque → identifiez-vous.
+
+L'accès est valable 90 jours (règle DSP2), puis il faut renouveler la liaison (même procédure).
+
+### Option 2 — GoCardless Bank Account Data
+
+GoCardless (ex-Nordigen) n'accepte plus de nouvelles inscriptions, mais si vous avez déjà des identifiants, renseignez `GOCARDLESS_SECRET_ID` et `GOCARDLESS_SECRET_KEY` dans `.env`.
+
+### Option 3 — Import de fichiers
+
+Depuis l'espace client de votre banque, exportez vos opérations (CSV, OFX ou QIF) puis importez-les dans l'onglet **Comptes**. Vous pouvez réimporter des périodes qui se chevauchent : les doublons sont ignorés.
+
+## Conseiller IA (optionnel)
+
+Ajoutez une clé API Anthropic dans `.env` :
+```
+ANTHROPIC_API_KEY=sk-ant-...
+```
+Un bouton « Obtenir un plan d'action » apparaît dans l'onglet **Économies**. Chaque demande est facturée par Anthropic (quelques centimes).
+
+## Sécurité et confidentialité
+
+- Le serveur écoute uniquement sur `127.0.0.1` (votre machine). Pour l'ouvrir sur votre réseau, ajoutez `COMPTA_MOT_DE_PASSE` dans `.env`.
+- La liaison bancaire est **en lecture seule** : aucune opération ne peut être initiée.
+- `data/`, `.env` et les fichiers `.pem` sont exclus de Git (`.gitignore`). Ne les partagez pas.
+- Les pistes d'économies sont des estimations indicatives, pas des conseils financiers réglementés.
+
+## API REST
+
+L'interface s'appuie sur une API que vous pouvez utiliser depuis vos propres scripts (documentation interactive : <http://localhost:8000/docs>).
+
+| Méthode | Route | Rôle |
+|---|---|---|
+| GET | `/api/institutions?provider=enablebanking&country=FR` | Liste des banques |
+| POST | `/api/link` | Démarre une liaison bancaire (renvoie l'URL de la banque) |
+| POST | `/api/sync` | Synchronise toutes les connexions |
+| POST | `/api/import` | Importe un fichier CSV/OFX/QIF |
+| GET | `/api/transactions` | Opérations (filtres `q`, `category`, `month`, `account_id`…) |
+| PATCH | `/api/transactions/{id}` | Change la catégorie (option : créer une règle) |
+| GET | `/api/overview`, `/api/monthly`, `/api/breakdown` | Synthèses |
+| GET | `/api/recurring` | Abonnements et prélèvements détectés |
+| GET | `/api/insights` | Pistes d'économies chiffrées |
+| GET/PUT | `/api/budgets` | Budgets mensuels |
+| POST | `/api/ai/advice` | Plan d'action IA |
+| GET | `/api/export.csv` | Export de toutes les opérations |
+
+## Structure
+
+```
+app/
+  main.py            serveur web + API REST
+  db.py              base SQLite locale
+  categorizer.py     catégorisation des libellés bancaires
+  analytics.py       synthèses, détection des abonnements
+  advisor.py         moteur de pistes d'économies
+  ai_advisor.py      conseiller IA (optionnel)
+  sync.py            liaison et synchronisation des banques
+  providers/         connecteurs : enablebanking, gocardless, demo
+  importers/files.py import CSV / OFX / QIF
+static/              interface web (HTML/CSS/JS, Chart.js inclus)
+tests/               tests automatiques (pytest)
+```
+
+Lancer les tests : `python -m pytest`

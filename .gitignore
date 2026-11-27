@@ -155,3 +155,11 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# --- Compta : données personnelles, à ne jamais committer ---
+data/
+*.pem
+*.db
+__pycache__/
+.pytest_cache/
+.venv/

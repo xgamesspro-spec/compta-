@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Compta — mon budget</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/vendor/chart.umd.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">💶 Compta</div>
+  <nav id="tabs">
+    <a href="#tableau" data-tab="tableau">Tableau de bord</a>
+    <a href="#economies" data-tab="economies">Économies</a>
+    <a href="#operations" data-tab="operations">Opérations</a>
+    <a href="#abonnements" data-tab="abonnements">Abonnements</a>
+    <a href="#budgets" data-tab="budgets">Budgets</a>
+    <a href="#comptes" data-tab="comptes">Comptes</a>
+  </nav>
+  <button id="btn-sync" class="btn">⟳ Synchroniser</button>
+</header>
+
+<div id="toast" class="toast hidden"></div>
+
+<main>
+  <!-- TABLEAU DE BORD -->
+  <section id="tableau" class="tab">
+    <div id="empty-state" class="card empty hidden">
+      <h2>Bienvenue 👋</h2>
+      <p>Reliez vos comptes bancaires ou importez un relevé pour commencer l'analyse.</p>
+      <div class="row">
+        <a class="btn primary" href="#comptes">Relier un compte</a>
+        <button class="btn" id="btn-demo">Essayer avec des données de démo</button>
+      </div>
+    </div>
+    <div class="kpis" id="kpis"></div>
+    <div class="grid2">
+      <div class="card"><h3>Revenus et dépenses par mois</h3><div class="chart" style="height:280px"><canvas id="chart-monthly"></canvas></div></div>
+      <div class="card"><h3>Où part l'argent <small>(moyenne des derniers mois complets)</small></h3><div class="chart" style="height:280px"><canvas id="chart-cats"></canvas></div></div>
+    </div>
+    <div class="grid2">
+      <div class="card"><h3>Top pistes d'économies</h3><div id="top-insights"></div>
+        <a href="#economies" class="link">Voir toutes les pistes →</a></div>
+      <div class="card"><h3>Principaux commerçants <small>(3 derniers mois)</small></h3><div class="table-wrap"><table class="table" id="merchants"></table></div></div>
+    </div>
+    <div class="card"><h3>Évolution par catégorie</h3><div class="chart" style="height:260px"><canvas id="chart-trend"></canvas></div></div>
+  </section>
+
+  <!-- ÉCONOMIES -->
+  <section id="economies" class="tab hidden">
+    <div class="card hero" id="saving-hero"></div>
+    <div id="insights"></div>
+    <div class="card" id="ai-card">
+      <h3>🤖 Conseiller IA personnalisé <small id="ai-status"></small></h3>
+      <p class="muted">Envoie uniquement un résumé chiffré (totaux par catégorie, abonnements, principaux commerçants) — jamais vos IBAN ni la liste de vos opérations.</p>
+      <div class="row">
+        <input id="ai-question" placeholder="Question facultative, ex. : comment économiser 200 € par mois pour partir en vacances ?">
+        <button class="btn primary" id="btn-ai">Obtenir un plan d'action</button>
+      </div>
+      <div id="ai-result" class="markdown"></div>
+    </div>
+  </section>
+
+  <!-- OPÉRATIONS -->
+  <section id="operations" class="tab hidden">
+    <div class="card">
+      <div class="filters">
+        <input id="f-q" placeholder="Rechercher…">
+        <select id="f-cat"><option value="">Toutes catégories</option></select>
+        <select id="f-acc"><option value="">Tous les comptes</option></select>
+        <input id="f-month" type="month">
+        <select id="f-kind"><option value="">Tout</option><option value="depenses">Dépenses</option><option value="revenus">Revenus</option></select>
+        <a class="btn" href="/api/export.csv">Exporter CSV</a>
+      </div>
+      <p class="muted" id="tx-summary"></p>
+      <div class="table-wrap"><table class="table" id="tx-table"></table></div>
+      <div class="row center"><button class="btn" id="btn-more">Afficher plus</button></div>
+    </div>
+    <div class="card">
+      <h3>Règles de catégorisation</h3>
+      <p class="muted">Quand un libellé contient le texte indiqué, l'opération est rangée dans la catégorie choisie.</p>
+      <div class="row"><input id="rule-pattern" placeholder="ex. : BOULANGERIE MARTIN"><select id="rule-cat"></select><button class="btn" id="btn-rule">Ajouter</button></div>
+      <table class="table" id="rules"></table>
+    </div>
+  </section>
+
+  <!-- ABONNEMENTS -->
+  <section id="abonnements" class="tab hidden">
+    <div class="card">
+      <h3>Paiements récurrents détectés</h3>
+      <p class="muted">Abonnements, prélèvements et factures qui reviennent régulièrement. Chaque euro mensuel coûte 12 € par an.</p>
+      <div class="table-wrap"><table class="table" id="recurring"></table></div>
+    </div>
+  </section>
+
+  <!-- BUDGETS -->
+  <section id="budgets" class="tab hidden">
+    <div class="card">
+      <h3>Budgets mensuels</h3>
+      <p class="muted">Fixez un plafond par catégorie : l'application vous prévient si vous êtes partis pour le dépasser.</p>
+      <div class="row"><select id="budget-cat"></select><input id="budget-amount" type="number" min="0" step="5" placeholder="Montant €"><button class="btn" id="btn-budget">Enregistrer</button><button class="btn" id="btn-suggest">Me proposer des budgets</button></div>
+      <div id="budget-list"></div>
+      <div id="budget-suggest"></div>
+    </div>
+  </section>
+
+  <!-- COMPTES -->
+  <section id="comptes" class="tab hidden">
+    <div class="card">
+      <h3>Relier une banque (Open Banking DSP2)</h3>
+      <p class="muted">Connexion sécurisée et en lecture seule : vous vous identifiez sur le site de votre banque, l'application ne voit jamais vos identifiants.</p>
+      <div class="row">
+        <select id="provider"></select>
+        <select id="country">
+          <option value="FR">France</option><option value="BE">Belgique</option><option value="LU">Luxembourg</option>
+          <option value="ES">Espagne</option><option value="IT">Italie</option><option value="DE">Allemagne</option>
+          <option value="PT">Portugal</option><option value="NL">Pays-Bas</option><option value="FI">Finlande</option>
+        </select>
+        <input id="bank-search" placeholder="Rechercher ma banque…">
+      </div>
+      <div id="provider-help" class="muted"></div>
+      <div id="banks" class="banks"></div>
+      <details class="mt"><summary>La banque m'a renvoyé vers une page qui ne s'affiche pas</summary>
+        <p class="muted">Copiez l'adresse complète de cette page (elle contient <code>code=</code> et <code>state=</code>) et collez-la ici :</p>
+        <div class="row"><input id="manual-url" placeholder="https://…?code=…&state=…"><button class="btn" id="btn-manual">Valider</button></div>
+      </details>
+    </div>
+    <div class="card">
+      <h3>Importer un relevé (CSV, OFX, QIF)</h3>
+      <p class="muted">Toutes les banques permettent d'exporter un relevé depuis leur site. Les doublons sont ignorés automatiquement.</p>
+      <form id="import-form" class="row">
+        <input type="file" name="file" accept=".csv,.ofx,.qfx,.qif,.txt" required>
+        <select name="account_id" id="import-account"><option value="">➕ Nouveau compte</option></select>
+        <input name="account_name" placeholder="Nom du nouveau compte">
+        <button class="btn primary">Importer</button>
+      </form>
+    </div>
+    <div class="card">
+      <h3>Mes comptes</h3>
+      <div class="table-wrap"><table class="table" id="accounts"></table></div>
+      <h3 class="mt">Connexions bancaires</h3>
+      <div class="table-wrap"><table class="table" id="connections"></table></div>
+      <div class="row mt"><button class="btn" id="btn-demo2">Ajouter la banque de démo</button></div>
+    </div>
+  </section>
+</main>
+
+<footer class="muted">Vos données restent sur votre ordinateur (base SQLite locale). Les pistes d'économies sont indicatives.</footer>
+<script src="/static/app.js"></script>
+</body>
+</html>
