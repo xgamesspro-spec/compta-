@@ -37,6 +37,46 @@ python -m uvicorn app.main:app --port 8000
 ```
 </details>
 
+## 📱 Installer l'appli sur l'iPhone (écran d'accueil)
+
+L'appli s'installe comme une vraie application : icône sur l'écran d'accueil, plein écran, barre d'onglets en bas, écran **Accueil** dédié à vos économies. Les données restent sur votre ordinateur, l'iPhone vient les consulter.
+
+1. Dans le fichier `.env`, choisissez un mot de passe : `COMPTA_MOT_DE_PASSE=un-mot-de-passe-solide`
+2. Lancez l'appli en mode iPhone :
+   - **Windows** : double-cliquez sur `lancer-iphone.bat`
+   - **macOS / Linux** : `./lancer.sh iphone`
+
+   L'adresse à ouvrir s'affiche (ex. `http://192.168.1.20:8000`).
+3. Sur l'iPhone, **connecté au même Wi-Fi**, ouvrez cette adresse dans **Safari** et entrez le mot de passe.
+4. Touchez **Partager** (carré avec flèche) → **« Sur l'écran d'accueil »** → **Ajouter**.
+
+L'icône **Compta** apparaît sur l'écran d'accueil. La connexion est mémorisée pendant 1 an.
+
+**Bon à savoir**
+- L'ordinateur doit être allumé avec l'appli lancée. Hors connexion, l'appli affiche les dernières données consultées *(uniquement en HTTPS, voir ci-dessous)*.
+- Faites la **liaison des banques depuis l'ordinateur** (le retour de la banque se fait vers `localhost`).
+- **Hors de chez vous** : installez [Tailscale](https://tailscale.com) (gratuit) sur l'ordinateur et l'iPhone, puis lancez `tailscale serve 8000` sur l'ordinateur. Vous obtenez une adresse HTTPS privée (`https://mon-pc.xxx.ts.net`), accessible uniquement depuis vos appareils, à utiliser à l'étape 3.
+- Les banques sont synchronisées automatiquement toutes les 6 h tant que l'appli tourne (`COMPTA_SYNCHRO_AUTO_HEURES`).
+
+### L'écran Accueil : voir ses économies
+
+- **Dépensé ce mois-ci** comparé à ce que vous dépensez d'habitude **à la même date** (« 👏 45 € de moins que d'habitude au 15 novembre »), et estimation de fin de mois.
+- **✅ Économies réalisées** : dans l'onglet Économies, touchez **« C'est fait »** sur une piste que vous appliquez (abonnement résilié, forfait changé…). L'économie est ajoutée à votre suivi avec le **cumul gagné depuis**.
+- **💡 Encore possible** : ce qu'il reste à gagner avec les autres pistes.
+- **🐷 Mon épargne** : solde des livrets, versements du mois, ce qu'il reste chaque mois.
+
+## Mes banques : Crédit Mutuel, BoursoBank, Revolut
+
+Onglet **Comptes** → **Mes banques** : un bouton par banque.
+
+| Banque | Liaison automatique (API) | Import de fichier (secours) |
+|---|---|---|
+| **Crédit Mutuel** (et CIC) | Toutes les fédérations régionales sont proposées : choisissez la vôtre | Comptes → Télécharger → CSV : format reconnu |
+| **BoursoBank** | Recherchée sous « BoursoBank » / « Boursorama » | Mes comptes → Exporter les opérations → CSV : format reconnu (commerçant fourni par Bourso utilisé) |
+| **Revolut** | Recherchée en France puis dans le pays de votre IBAN (LT…) | Appli → Relevé → Excel/CSV : format reconnu (opérations annulées ignorées, frais Revolut comptés, rechargements traités comme virements internes) |
+
+La liaison automatique passe par Enable Banking (voir ci-dessous) : configurez-le une fois, puis un clic suffit pour chaque banque.
+
 ## Relier vos comptes bancaires
 
 ### Option 1 — Enable Banking (recommandé, gratuit)
@@ -75,7 +115,7 @@ Un bouton « Obtenir un plan d'action » apparaît dans l'onglet **Économies**.
 
 ## Sécurité et confidentialité
 
-- Le serveur écoute uniquement sur `127.0.0.1` (votre machine). Pour l'ouvrir sur votre réseau, ajoutez `COMPTA_MOT_DE_PASSE` dans `.env`.
+- Par défaut, le serveur écoute uniquement sur `127.0.0.1` (votre machine). Le mode iPhone (`lancer.sh iphone`) l'ouvre à votre réseau local et **exige** `COMPTA_MOT_DE_PASSE`. N'ouvrez jamais le port 8000 sur Internet (box) : utilisez Tailscale.
 - La liaison bancaire est **en lecture seule** : aucune opération ne peut être initiée.
 - `data/`, `.env` et les fichiers `.pem` sont exclus de Git (`.gitignore`). Ne les partagez pas.
 - Les pistes d'économies sont des estimations indicatives, pas des conseils financiers réglementés.
@@ -95,6 +135,9 @@ L'interface s'appuie sur une API que vous pouvez utiliser depuis vos propres scr
 | GET | `/api/overview`, `/api/monthly`, `/api/breakdown` | Synthèses |
 | GET | `/api/recurring` | Abonnements et prélèvements détectés |
 | GET | `/api/insights` | Pistes d'économies chiffrées |
+| GET | `/api/savings` | Écran Accueil : mois en cours, économies réalisées et possibles, épargne |
+| POST / DELETE | `/api/savings/adopted` | Marquer une piste comme appliquée / l'annuler |
+| GET | `/api/banks`, `/api/banks/{id}/institutions` | Connecteurs Crédit Mutuel, BoursoBank, Revolut |
 | GET/PUT | `/api/budgets` | Budgets mensuels |
 | POST | `/api/ai/advice` | Plan d'action IA |
 | GET | `/api/export.csv` | Export de toutes les opérations |
@@ -110,9 +153,10 @@ app/
   advisor.py         moteur de pistes d'économies
   ai_advisor.py      conseiller IA (optionnel)
   sync.py            liaison et synchronisation des banques
+  banks.py           connecteurs Crédit Mutuel, BoursoBank, Revolut
   providers/         connecteurs : enablebanking, gocardless, demo
   importers/files.py import CSV / OFX / QIF
-static/              interface web (HTML/CSS/JS, Chart.js inclus)
+static/              interface web + appli iPhone (manifeste, icônes, service worker)
 tests/               tests automatiques (pytest)
 ```
 

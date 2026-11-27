@@ -11,6 +11,7 @@ async function api(path, opts = {}) {
   const init = { ...opts, headers: { ...(opts.body && !(opts.body instanceof FormData) ? { "Content-Type": "application/json" } : {}), ...(opts.headers || {}) } };
   if (init.body && typeof init.body !== "string" && !(init.body instanceof FormData)) init.body = JSON.stringify(init.body);
   const r = await fetch(path, init);
+  if (r.status === 401) { location.href = "/connexion"; throw new Error("Connexion requise"); }
   const data = r.headers.get("content-type")?.includes("json") ? await r.json() : await r.text();
   if (!r.ok) throw new Error(data?.detail || data || r.statusText);
   return data;
@@ -33,17 +34,75 @@ function chart(id, config) {
 }
 
 // ---------- Navigation ----------
+const isPhone = () => window.matchMedia("(max-width: 700px)").matches;
+const isStandalone = () => window.navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
 function route() {
-  const [tab, query] = (location.hash.slice(1) || "tableau").split("?");
+  const [tab, query] = (location.hash.slice(1) || (isPhone() || isStandalone() ? "accueil" : "tableau")).split("?");
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("hidden", s.id !== tab));
-  document.querySelectorAll("#tabs a").forEach((a) => a.classList.toggle("active", a.dataset.tab === tab));
+  document.querySelectorAll("#tabs a, #tabbar a").forEach((a) => a.classList.toggle("active", a.dataset.tab === tab));
+  window.scrollTo(0, 0);
   const params = new URLSearchParams(query || "");
   if (params.get("erreur")) toast("Liaison échouée : " + params.get("erreur"), true);
   if (params.get("ok")) toast(`✅ ${params.get("ok")} compte(s) relié(s), ${params.get("nouvelles")} opérations importées`);
   if (query) history.replaceState(null, "", "#" + tab);
-  ({ tableau: loadDashboard, economies: loadInsights, operations: loadOperations, abonnements: loadRecurring, budgets: loadBudgets, comptes: loadAccounts })[tab]?.();
+  ({ accueil: loadHome, tableau: loadDashboard, economies: loadInsights, operations: loadOperations, abonnements: loadRecurring, budgets: loadBudgets, comptes: loadAccounts })[tab]?.();
 }
 window.addEventListener("hashchange", route);
+
+// ---------- Accueil : mes économies ----------
+async function loadHome() {
+  const s = await api("/api/savings");
+  const m = s.month, hasData = m.average != null || m.spent > 0;
+  $("#home-empty").classList.toggle("hidden", hasData);
+  const monthLabel = new Date(m.key + "-01").toLocaleDateString("fr-FR", { month: "long" });
+  let verdict = "";
+  if (m.ahead != null) {
+    verdict = m.ahead >= 0
+      ? `<div class="verdict pos">👏 ${eur(m.ahead)} de moins que d'habitude au ${m.day} ${monthLabel}</div>`
+      : `<div class="verdict neg">⚠️ ${eur(-m.ahead)} de plus que d'habitude au ${m.day} ${monthLabel}</div>`;
+  }
+  const max = Math.max(m.average || 0, m.spent, m.projected || 0) || 1;
+  $("#home-month").innerHTML = `
+    <div class="muted">Dépensé en ${monthLabel}</div>
+    <div class="big">${eur(m.spent)}</div>${verdict}
+    ${m.average ? `<div class="progress"><div class="fill ${m.spent > m.average ? "over" : ""}" style="width:${Math.min(100, 100 * m.spent / max)}%"></div>
+      <div class="marker" style="left:${100 * m.average / max}%"></div></div>
+      <div class="legend-row"><span>Habituellement : ${eur(m.average)}/mois</span><span>Fin de mois estimée : ${eur(m.projected)}</span></div>` : ""}`;
+  $("#home-done").innerHTML = `<div class="label">✅ Économies réalisées</div>
+    <div class="value pos">${eur(s.adopted_monthly)}<small>/mois</small></div>
+    <div class="sub">${s.adopted.length ? `${eur(s.adopted_cumulated)} gagnés depuis le début · ${s.adopted.length} action(s)` : "Cochez les pistes que vous appliquez"}</div>`;
+  $("#home-potential").innerHTML = `<div class="label">💡 Encore possible</div>
+    <div class="value">${eur(s.potential_monthly)}<small>/mois</small></div>
+    <div class="sub">soit ${eur(s.potential_yearly)} par an</div>`;
+  $("#home-savings").innerHTML = `<h3>🐷 Mon épargne</h3>
+    <div class="legend-row"><span>Sur mes livrets</span><b>${eur(s.savings_balance)}</b></div>
+    <div class="legend-row"><span>Versé ce mois-ci</span><b class="pos">${eur(s.month.to_savings)}</b></div>
+    <div class="legend-row"><span>Revenus − dépenses ce mois-ci</span><b class="${s.month.income - s.month.spent >= 0 ? "pos" : "neg"}">${eur(s.month.income - s.month.spent)}</b></div>`;
+  const todo = s.insights.filter((i) => !i.adopted && i.monthly_saving > 0).slice(0, 4);
+  $("#home-actions").innerHTML = todo.length ? todo.map(actionRow).join("") : `<p class="muted">Rien à signaler pour l'instant 👍</p>`;
+  const h = s.history.filter((x) => x.month !== m.key);
+  chart("chart-home", {
+    type: "bar",
+    data: { labels: h.map((x) => monthName(x.month)), datasets: [{ label: "Mis de côté", data: h.map((x) => x.net),
+      backgroundColor: h.map((x) => x.net >= 0 ? css("--good") : css("--bad")), borderRadius: 6 }] },
+    options: { plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => eur(c.raw) } } }, scales: { y: { ticks: { callback: (v) => eur(v) } } } },
+  });
+  const ios = /iPhone|iPad/.test(navigator.userAgent);
+  $("#install-hint").innerHTML = ios && !isStandalone() ? "📲 Pour installer l'appli : touchez <b>Partager</b> puis <b>« Sur l'écran d'accueil »</b>." : "";
+}
+function actionRow(i) {
+  return `<div class="action"><div class="txt">${esc(i.title)}<br><small>−${eur(i.monthly_saving)}/mois</small></div>
+    <button class="btn small" data-adopt="${esc(i.key)}">✓ Fait</button></div>`;
+}
+document.addEventListener("click", async (e) => {
+  const key = e.target.dataset.adopt, undo = e.target.dataset.unadopt;
+  if (!key && !undo) return;
+  try {
+    if (key) { await api("/api/savings/adopted", { method: "POST", body: { key } }); toast("🎉 Bravo ! Économie ajoutée à votre suivi"); }
+    else { await api(`/api/savings/adopted/${encodeURIComponent(undo)}`, { method: "DELETE" }); toast("Retiré du suivi"); }
+    route();
+  } catch (err) { toast(err.message, true); }
+});
 
 // ---------- Tableau de bord ----------
 async function loadDashboard() {
@@ -102,10 +161,13 @@ async function loadInsights() {
     <p class="muted">Calculé sur ${ins.reference_months.length ? ins.reference_months.map(monthName).join(", ") : "le mois en cours"} —
     revenus moyens ${eur(ins.avg_income)}, dépenses moyennes ${eur(ins.avg_expenses)}.${ins.note ? " " + esc(ins.note) : ""}</p>`;
   $("#insights").innerHTML = ins.insights.length ? ins.insights.map((i) => `
-    <div class="card insight p${i.priority}">
-      <div class="head"><h3>${esc(i.title)}</h3>${i.monthly_saving > 0 ? `<span class="save">−${eur(i.monthly_saving)}/mois · ${eur(i.yearly_saving)}/an</span>` : ""}</div>
+    <div class="card insight p${i.priority} ${i.adopted ? "adopted" : ""}">
+      <div class="head"><h3>${i.adopted ? "✅ " : ""}${esc(i.title)}</h3>${i.monthly_saving > 0 ? `<span class="save">−${eur(i.monthly_saving)}/mois · ${eur(i.yearly_saving)}/an</span>` : ""}</div>
       <div>${esc(i.detail)}</div>
       ${i.actions.length ? `<ul>${i.actions.map((a) => `<li>${esc(a)}</li>`).join("")}</ul>` : ""}
+      ${i.monthly_saving > 0 ? `<div class="row mt">${i.adopted
+        ? `<span class="pos">Suivi dans « Économies réalisées »</span><button class="btn small" data-unadopt="${esc(i.key)}">Annuler</button>`
+        : `<button class="btn small" data-adopt="${esc(i.key)}">✓ C'est fait, je l'applique</button>`}</div>` : ""}
     </div>`).join("") : `<div class="card muted">Aucune piste pour le moment : importez au moins un mois d'opérations.</div>`;
   $("#ai-status").textContent = ai.enabled ? `(activé — ${ai.model})` : "(désactivé : ajoutez ANTHROPIC_API_KEY dans .env)";
   $("#btn-ai").disabled = !ai.enabled;
@@ -232,6 +294,7 @@ let banks = [];
 async function loadAccounts() {
   const [accs, conns, providers] = await Promise.all([api("/api/accounts"), api("/api/connections"), api("/api/providers")]);
   ACCOUNTS = accs; fillAccountSelects();
+  if (!$("#bank-presets").children.length) loadPresets();
   const sel = $("#provider"), current = sel.value;
   sel.innerHTML = providers.map((p) => `<option value="${p.name}">${esc(p.label)}${p.configured ? "" : " — à configurer"}</option>`).join("");
   sel.value = current || (providers.find((p) => p.configured && p.name !== "demo") || providers[0]).name;
@@ -246,6 +309,31 @@ async function loadAccounts() {
      <td class="num"><button class="btn small" data-sync="${c.id}">Synchroniser</button> <button class="btn small" data-del-conn="${c.id}">Retirer</button></td></tr>`).join("") : `<tr><td class="muted">Aucune connexion.</td></tr>`;
   loadBanks();
 }
+async function loadPresets() {
+  const presets = await api("/api/banks");
+  $("#bank-presets").innerHTML = presets.map((b) => `<button class="bank-preset" data-preset="${b.id}">
+    <span class="e">${b.emoji}</span><b>${esc(b.name)}</b><span class="chip">Relier</span></button>`).join("");
+  $("#bank-presets")._presets = presets;
+}
+$("#bank-presets").addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-preset]"); if (!btn) return;
+  const bank = $("#bank-presets")._presets.find((b) => b.id === btn.dataset.preset);
+  const out = $("#bank-preset-result");
+  const csvHelp = `<p><b>Import du fichier :</b> ${esc(bank.csv_help)} Puis importez-le ci-dessous (« Importer un relevé ») : le format ${esc(bank.name)} est reconnu automatiquement.</p>`;
+  out.innerHTML = `<div class="preset-panel"><p class="muted">Recherche de ${esc(bank.name)}…</p></div>`;
+  try {
+    const r = await api(`/api/banks/${bank.id}/institutions`);
+    if (!r.institutions.length) throw new Error(`${bank.name} n'a pas été trouvée chez ce fournisseur.`);
+    out.innerHTML = `<div class="preset-panel"><b>${esc(bank.name)}</b> ${bank.note ? `<p class="muted">${esc(bank.note)}</p>` : ""}
+      <div class="banks">${r.institutions.map((i) => `<button class="bank" data-bank="${esc(i.id)}" data-name="${esc(i.name)}" data-provider="${esc(r.provider)}" data-country="${esc(r.country)}">
+        ${i.logo ? `<img src="${esc(i.logo)}" alt="" loading="lazy">` : bank.emoji}<span>${esc(i.name)}</span></button>`).join("")}</div>
+      <details class="mt"><summary>Ou importer le fichier CSV</summary>${csvHelp}</details></div>`;
+  } catch (err) {
+    out.innerHTML = `<div class="preset-panel"><p class="neg">${esc(err.message)}</p>${csvHelp}</div>`;
+  }
+});
+$("#bank-preset-result").addEventListener("click", (e) => linkBank(e.target.closest("[data-bank]")));
+
 const HELP = {
   enablebanking: `Gratuit pour relier <b>vos propres comptes</b>. Créez une application sur <a href="https://enablebanking.com/cp/" target="_blank" rel="noopener">enablebanking.com</a>, puis renseignez <code>ENABLEBANKING_APP_ID</code> et <code>ENABLEBANKING_KEY_PATH</code> dans <code>.env</code> (voir README).`,
   gocardless: `Nécessite des identifiants GoCardless Bank Account Data existants (<code>GOCARDLESS_SECRET_ID</code> / <code>GOCARDLESS_SECRET_KEY</code>).`,
@@ -268,13 +356,15 @@ function renderBanks() {
 $("#provider").addEventListener("change", loadBanks);
 $("#country").addEventListener("change", loadBanks);
 $("#bank-search").addEventListener("input", renderBanks);
-$("#banks").addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-bank]"); if (!b) return;
+async function linkBank(b) {
+  if (!b) return;
   try {
-    const r = await api("/api/link", { method: "POST", body: { provider: $("#provider").value, institution_id: b.dataset.bank, institution_name: b.dataset.name, country: $("#country").value } });
+    const r = await api("/api/link", { method: "POST", body: { provider: b.dataset.provider || $("#provider").value, institution_id: b.dataset.bank,
+      institution_name: b.dataset.name, country: b.dataset.country || $("#country").value } });
     toast("Redirection vers votre banque…"); location.href = r.url;
   } catch (err) { toast(err.message, true); }
-});
+}
+$("#banks").addEventListener("click", (e) => linkBank(e.target.closest("[data-bank]")));
 $("#btn-manual").addEventListener("click", (e) => withBusy(e.target, async () => {
   const r = await api("/api/link/complete", { method: "POST", body: { url: $("#manual-url").value } });
   toast(`✅ ${r.accounts} compte(s) relié(s), ${r.new_transactions} opérations`); loadAccounts();
@@ -284,7 +374,7 @@ $("#import-form").addEventListener("submit", async (e) => {
   await withBusy(btn, async () => {
     const fd = new FormData(e.target); if (!fd.get("account_id")) fd.delete("account_id");
     const r = await api("/api/import", { method: "POST", body: fd });
-    toast(`${r.added} opération(s) importée(s)${r.duplicates ? `, ${r.duplicates} doublon(s) ignoré(s)` : ""}`);
+    toast(`${r.bank ? r.bank + " : " : ""}${r.added} opération(s) importée(s)${r.duplicates ? `, ${r.duplicates} doublon(s) ignoré(s)` : ""}`);
     e.target.reset(); loadAccounts();
   });
 });
@@ -297,10 +387,11 @@ document.addEventListener("click", async (e) => {
   } catch (err) { toast(err.message, true); }
 });
 async function demo(e) {
-  await withBusy(e.target, async () => { const r = await api("/api/demo", { method: "POST" }); toast(`Démo chargée : ${r.new_transactions} opérations`); location.hash = "#tableau"; route(); });
+  await withBusy(e.target, async () => { const r = await api("/api/demo", { method: "POST" }); toast(`Démo chargée : ${r.new_transactions} opérations`); route(); });
 }
 $("#btn-demo").addEventListener("click", demo);
 $("#btn-demo2").addEventListener("click", demo);
+$("#btn-demo3").addEventListener("click", demo);
 $("#btn-sync").addEventListener("click", (e) => withBusy(e.target, async () => {
   const r = await api("/api/sync", { method: "POST" });
   toast(`${r.new_transactions} nouvelle(s) opération(s)` + (r.errors.length ? " — " + r.errors.join(" ; ") : ""), r.errors.length > 0); route();
@@ -313,7 +404,10 @@ function fillAccountSelects() {
   keep("#import-account", `<option value="">➕ Nouveau compte</option>`);
 }
 
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
+
 (async function init() {
+  api("/api/session").then((r) => $("#logout").classList.toggle("hidden", !r.password_protected)).catch(() => {});
   CATEGORIES = await api("/api/categories");
   const catOpts = CATEGORIES.map((c) => `<option>${esc(c)}</option>`).join("");
   $("#f-cat").insertAdjacentHTML("beforeend", catOpts);

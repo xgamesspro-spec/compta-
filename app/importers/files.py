@@ -79,6 +79,80 @@ def _find(headers: list[str], candidates: list[str]) -> int | None:
     return None
 
 
+def _norm_headers(row: list[str]) -> list[str]:
+    return [normalize(h).strip() for h in row]
+
+
+def detect_bank(text: str) -> str | None:
+    """Reconnaît l'export CSV de BoursoBank, Revolut ou Crédit Mutuel / CIC."""
+    head = normalize(text[:600])
+    if " dateop" in head and " supplierfound" in head:
+        return "BoursoBank"
+    if " started date" in head and " completed date" in head and " state" in head:
+        return "Revolut"
+    if " date de valeur" in head and " debit" in head and " credit" in head and " solde" in head:
+        return "Crédit Mutuel"
+    return None
+
+
+def _parse_boursobank(reader: list[list[str]], header_idx: int) -> list[dict]:
+    """Colonnes : dateOp;dateVal;label;category;categoryParent;supplierFound;amount;comment;accountNum;accountLabel;accountbalance"""
+    h = _norm_headers(reader[header_idx])
+    i = {name: h.index(name) for name in ("dateop", "label", "amount", "supplierfound") if name in h}
+    txs = []
+    for row in reader[header_idx + 1:]:
+        if len(row) <= max(i.values()):
+            continue
+        amount = parse_amount(row[i["amount"]])
+        try:
+            d = parse_date(row[i["dateop"]])
+        except ImportErreur:
+            continue
+        if amount is None:
+            continue
+        label = " ".join(row[i["label"]].split())
+        supplier = row[i["supplierfound"]].strip() if "supplierfound" in i else ""
+        tx = {"date": d, "amount": amount, "label": label or supplier or "Opération"}
+        if supplier and supplier.lower() not in ("", "null"):
+            tx["merchant"] = supplier.title()
+        txs.append(tx)
+    return txs
+
+
+def _parse_revolut(reader: list[list[str]], header_idx: int) -> list[dict]:
+    """Colonnes : Type,Product,Started Date,Completed Date,Description,Amount,Fee,Currency,State,Balance"""
+    h = _norm_headers(reader[header_idx])
+    col = lambda name: h.index(name) if name in h else None  # noqa: E731
+    i_type, i_start, i_done = col("type"), col("started date"), col("completed date")
+    i_desc, i_amount, i_fee, i_cur, i_state = col("description"), col("amount"), col("fee"), col("currency"), col("state")
+    txs = []
+    for row in reader[header_idx + 1:]:
+        if len(row) < len(h) - 1:
+            continue
+        state = row[i_state].strip().upper() if i_state is not None else "COMPLETED"
+        if state in ("REVERTED", "DECLINED", "FAILED"):
+            continue  # opération annulée : n'a rien coûté
+        raw_date = (row[i_done] if i_done is not None and row[i_done].strip() else row[i_start])
+        try:
+            d = parse_date(raw_date)
+        except ImportErreur:
+            continue
+        amount = parse_amount(row[i_amount])
+        if amount is None:
+            continue
+        fee = parse_amount(row[i_fee]) if i_fee is not None else None
+        if fee:
+            amount -= abs(fee)  # les frais Revolut sont une dépense en plus
+        label = " ".join(row[i_desc].split()) if i_desc is not None else "Opération"
+        kind = row[i_type].strip().upper() if i_type is not None else ""
+        if kind in ("TOPUP", "TRANSFER", "EXCHANGE") and amount > 0 and "salary" not in label.lower():
+            label = f"VIR INTERNE {label}" if kind in ("TOPUP", "EXCHANGE") else label
+        txs.append({"date": d, "amount": round(amount, 2), "label": label,
+                    "currency": row[i_cur].strip() if i_cur is not None else "EUR",
+                    "pending": state == "PENDING"})
+    return txs
+
+
 def parse_csv(text: str) -> list[dict]:
     lines = [l for l in text.splitlines() if l.strip()]
     if not lines:
@@ -86,6 +160,16 @@ def parse_csv(text: str) -> list[dict]:
     sample = "\n".join(lines[:20])
     delimiter = max([";", ",", "\t", "|"], key=sample.count)
     reader = list(csv.reader(io.StringIO("\n".join(lines)), delimiter=delimiter))
+
+    bank = detect_bank(text)
+    if bank in ("BoursoBank", "Revolut"):
+        key = "dateop" if bank == "BoursoBank" else "started date"
+        for idx, row in enumerate(reader[:30]):
+            if key in _norm_headers(row):
+                txs = (_parse_boursobank if bank == "BoursoBank" else _parse_revolut)(reader, idx)
+                if not txs:
+                    raise ImportErreur("Aucune opération trouvée dans le fichier.")
+                return txs
 
     # Certaines banques mettent quelques lignes d'en-tête (n° de compte, solde…) avant le tableau.
     header_idx = None

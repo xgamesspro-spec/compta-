@@ -1,11 +1,17 @@
 """Serveur web + API REST de l'application Compta."""
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 import base64
 import csv
+import hashlib
+import hmac
 import io
 import os
 import secrets
+import threading
+import time
 from datetime import date
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -14,35 +20,133 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import advisor, ai_advisor, analytics, config, db, sync
+from . import advisor, ai_advisor, analytics, banks, config, db, sync
 from .categorizer import CATEGORIES, categorize
-from .importers.files import ImportErreur, parse_file
+from .importers.files import ImportErreur, _decode, detect_bank, parse_file
 from .providers import registry
 from .providers.base import ProviderErreur
 
 STATIC = config.BASE_DIR / "static"
 
-app = FastAPI(title="Compta — gestion de budget", version="1.0")
+def auto_sync():
+    """Synchronise les banques toutes les N heures tant que l'appli tourne (COMPTA_SYNCHRO_AUTO_HEURES)."""
+    hours = float(os.environ.get("COMPTA_SYNCHRO_AUTO_HEURES", "6") or 0)
+    if hours <= 0:
+        return
+
+    def loop():
+        time.sleep(60)
+        while True:
+            try:
+                sync.sync_all()
+            except Exception as e:  # ne jamais arrêter le serveur pour une synchro ratée
+                print(f"[synchro auto] {e}")
+            time.sleep(hours * 3600)
+
+    threading.Thread(target=loop, daemon=True, name="synchro-auto").start()
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    auto_sync()
+    yield
+
+
+app = FastAPI(title="Compta — gestion de budget", version="1.1", lifespan=lifespan)
 db.init()
 
 
-# --- Mot de passe optionnel (COMPTA_MOT_DE_PASSE) ------------------------------------------
+# --- Mot de passe (COMPTA_MOT_DE_PASSE) -----------------------------------------------------------
+# Obligatoire dès que l'appli est ouverte au réseau (iPhone). La session est gardée dans un cookie
+# car une appli ajoutée à l'écran d'accueil de l'iPhone ne sait pas afficher la fenêtre « Basic ».
+SESSION_COOKIE = "compta_session"
+PUBLIC_PREFIXES = ("/callback/", "/connexion", "/static/", "/sw.js", "/manifest.webmanifest", "/favicon")
+
+
+def _session_token(password: str) -> str:
+    return hmac.new(password.encode(), b"compta-session-v1", hashlib.sha256).hexdigest()
+
+
+def _authorized(request: Request, password: str) -> bool:
+    cookie = request.cookies.get(SESSION_COOKIE, "")
+    if cookie and secrets.compare_digest(cookie, _session_token(password)):
+        return True
+    header = request.headers.get("authorization", "")
+    if header.startswith("Basic "):  # pour vos scripts : curl -u moi:motdepasse …
+        try:
+            _, _, given = base64.b64decode(header[6:]).decode().partition(":")
+            return secrets.compare_digest(given, password)
+        except Exception:
+            return False
+    return False
+
+
 @app.middleware("http")
-async def basic_auth(request: Request, call_next):
+async def require_password(request: Request, call_next):
     password = os.environ.get("COMPTA_MOT_DE_PASSE")
-    if password and not request.url.path.startswith("/callback/"):
-        header = request.headers.get("authorization", "")
-        ok = False
-        if header.startswith("Basic "):
-            try:
-                _, _, given = base64.b64decode(header[6:]).decode().partition(":")
-                ok = secrets.compare_digest(given, password)
-            except Exception:
-                ok = False
-        if not ok:
-            return Response("Authentification requise", status_code=401,
-                            headers={"WWW-Authenticate": 'Basic realm="Compta"'})
+    path = request.url.path
+    if password and not path.startswith(PUBLIC_PREFIXES) and not _authorized(request, password):
+        if path.startswith("/api/"):
+            return JSONResponse({"detail": "Connexion requise"}, status_code=401)
+        return RedirectResponse("/connexion", status_code=303)
     return await call_next(request)
+
+
+LOGIN_PAGE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Compta"><meta name="theme-color" content="#1a9b5c">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png"><link rel="manifest" href="/manifest.webmanifest">
+<title>Compta — connexion</title><link rel="stylesheet" href="/static/style.css"></head>
+<body class="login"><form method="post" action="/connexion" class="card login-card">
+<img src="/static/icons/icon-192.png" alt="" width="72" height="72"><h2>Compta</h2>
+<p class="muted">Entrez votre mot de passe</p>{error}
+<input type="password" name="password" autocomplete="current-password" autofocus required placeholder="Mot de passe">
+<button class="btn primary">Se connecter</button></form></body></html>"""
+
+
+@app.get("/connexion", response_class=HTMLResponse)
+def login_page():
+    return LOGIN_PAGE.replace("{error}", "")
+
+
+@app.post("/connexion")
+async def login(request: Request):
+    password = os.environ.get("COMPTA_MOT_DE_PASSE")
+    form = parse_qs((await request.body()).decode())
+    given = (form.get("password") or [""])[0]
+    if not password:
+        return RedirectResponse("/", status_code=303)
+    if not secrets.compare_digest(given, password):
+        await asyncio.sleep(1)  # ralentit les essais au hasard
+        return HTMLResponse(LOGIN_PAGE.replace("{error}", '<p class="neg">Mot de passe incorrect</p>'), status_code=401)
+    resp = RedirectResponse("/?app=1#accueil", status_code=303)
+    resp.set_cookie(SESSION_COOKIE, _session_token(password), max_age=3600 * 24 * 365, httponly=True,
+                    samesite="lax", secure=request.url.scheme == "https")
+    return resp
+
+
+@app.get("/deconnexion")
+def logout():
+    resp = RedirectResponse("/connexion", status_code=303)
+    resp.delete_cookie(SESSION_COOKIE)
+    return resp
+
+
+@app.get("/api/session")
+def session():
+    return {"password_protected": bool(os.environ.get("COMPTA_MOT_DE_PASSE"))}
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json")
+
+
+@app.get("/sw.js")
+def service_worker():
+    # servi à la racine pour que le service worker couvre toute l'appli
+    return FileResponse(STATIC / "sw.js", media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 
 @app.exception_handler(ProviderErreur)
@@ -68,6 +172,24 @@ def providers():
 @app.get("/api/institutions")
 def institutions(provider: str, country: str = "FR"):
     return registry.get(provider).institutions(country)
+
+
+@app.get("/api/banks")
+def bank_presets():
+    """Connecteurs prêts à l'emploi : Crédit Mutuel, BoursoBank, Revolut."""
+    return banks.presets()
+
+
+@app.get("/api/banks/{bank_id}/institutions")
+def bank_institutions(bank_id: str, provider: str = "", country: str = ""):
+    if bank_id not in banks.BANKS:
+        raise HTTPException(404, "Banque inconnue")
+    prov = registry.get(provider) if provider else next(
+        (registry.get(p["name"]) for p in registry.available() if p["configured"] and p["name"] != "demo"), None)
+    if prov is None or not prov.configured():
+        raise HTTPException(400, "Aucun fournisseur Open Banking configuré : renseignez Enable Banking dans le fichier .env "
+                                 "(ou importez le fichier CSV de la banque).")
+    return {"provider": prov.name, **banks.find_institutions(bank_id, prov, country or None)}
 
 
 class LinkIn(BaseModel):
@@ -197,13 +319,14 @@ async def import_file(file: UploadFile = File(...), account_id: int | None = For
         txs = parse_file(file.filename or "import.csv", data)
     except ImportErreur as e:
         raise HTTPException(400, str(e))
+    bank = detect_bank(_decode(data))
     if not account_id:
-        name = account_name or (file.filename or "Compte importé").rsplit(".", 1)[0]
+        name = account_name or (bank and f"{bank} (import)") or (file.filename or "Compte importé").rsplit(".", 1)[0]
         account_id = db.execute("INSERT INTO accounts(name, source) VALUES (?, 'import')", (name,))
     elif not db.one("SELECT id FROM accounts WHERE id=?", (account_id,)):
         raise HTTPException(404, "Compte introuvable")
     added = db.insert_transactions(account_id, txs)
-    return {"account_id": account_id, "read": len(txs), "added": added, "duplicates": len(txs) - added}
+    return {"account_id": account_id, "read": len(txs), "added": added, "duplicates": len(txs) - added, "bank": bank}
 
 
 # --- Transactions ---------------------------------------------------------------------------
@@ -375,6 +498,29 @@ def recurring():
 @app.get("/api/insights")
 def insights():
     return advisor.insights()
+
+
+@app.get("/api/savings")
+def savings():
+    return advisor.savings()
+
+
+class AdoptIn(BaseModel):
+    key: str
+
+
+@app.post("/api/savings/adopted")
+def adopt(body: AdoptIn):
+    try:
+        return advisor.adopt(body.key)
+    except KeyError:
+        raise HTTPException(404, "Piste introuvable")
+
+
+@app.delete("/api/savings/adopted/{key}")
+def unadopt(key: str):
+    advisor.unadopt(key)
+    return {"ok": True}
 
 
 class AIQuestion(BaseModel):

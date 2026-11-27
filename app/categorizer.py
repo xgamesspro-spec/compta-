@@ -25,11 +25,12 @@ _RULES: list[tuple[str, list[str]]] = [
         "frais bancaire", "cotisation carte", "cotis carte", "agios", "commission d intervention",
         "commission intervention", "frais de tenue", "frais tenue de compte", "interets debiteurs",
         "frais rejet", "frais incident", "cotisation offre", "cotisation mensuelle", "frais paiement hors zone",
-        "commission paiement", "frais retrait",
+        "commission paiement", "frais retrait", "plan fee", "frais du forfait", "frais de forfait",
     ]),
     ("Épargne & virements internes", [
         "livret a", "ldds", "livret", "pel ", "assurance vie", "virement interne", "vir interne",
         "vers epargne", "epargne", "boursorama vie", "versement", "yomoni", "trade republic",
+        "pocket", "coffre", "vault", "to savings", "vers coffre",
     ]),
     ("Impôts & taxes", [
         "dgfip", "impot", "taxe fonciere", "taxe habitation", "tresor public", "amende", "antai", "urssaf",

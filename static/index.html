@@ -2,8 +2,18 @@
 <html lang="fr">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Compta — mon budget</title>
+  <!-- Appli iPhone : « Partager » → « Sur l'écran d'accueil » -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Compta">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#1a9b5c">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="/static/icons/favicon-32.png">
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/vendor/chart.umd.js"></script>
 </head>
@@ -11,6 +21,7 @@
 <header class="topbar">
   <div class="brand">💶 Compta</div>
   <nav id="tabs">
+    <a href="#accueil" data-tab="accueil">Accueil</a>
     <a href="#tableau" data-tab="tableau">Tableau de bord</a>
     <a href="#economies" data-tab="economies">Économies</a>
     <a href="#operations" data-tab="operations">Opérations</a>
@@ -18,12 +29,43 @@
     <a href="#budgets" data-tab="budgets">Budgets</a>
     <a href="#comptes" data-tab="comptes">Comptes</a>
   </nav>
-  <button id="btn-sync" class="btn">⟳ Synchroniser</button>
+  <button id="btn-sync" class="btn" aria-label="Synchroniser">⟳ <span class="hide-mobile">Synchroniser</span></button>
 </header>
+
+<nav class="tabbar" id="tabbar">
+  <a href="#accueil" data-tab="accueil"><span>🏠</span>Accueil</a>
+  <a href="#economies" data-tab="economies"><span>💡</span>Économies</a>
+  <a href="#operations" data-tab="operations"><span>📋</span>Opérations</a>
+  <a href="#abonnements" data-tab="abonnements"><span>🔁</span>Abonnements</a>
+  <a href="#comptes" data-tab="comptes"><span>🏦</span>Comptes</a>
+</nav>
 
 <div id="toast" class="toast hidden"></div>
 
 <main>
+  <!-- ACCUEIL (pensé pour l'iPhone) -->
+  <section id="accueil" class="tab hidden">
+    <div id="home-empty" class="card empty hidden">
+      <h2>Bienvenue 👋</h2>
+      <p>Reliez vos comptes ou importez un relevé pour voir vos économies.</p>
+      <div class="row center"><a class="btn primary" href="#comptes">Relier un compte</a><button class="btn" id="btn-demo3">Essayer la démo</button></div>
+    </div>
+    <div class="card month-card" id="home-month"></div>
+    <div class="home-grid">
+      <a class="card stat-card" href="#economies" id="home-done"></a>
+      <a class="card stat-card" href="#economies" id="home-potential"></a>
+    </div>
+    <div class="card" id="home-savings"></div>
+    <div class="card">
+      <h3>À faire pour économiser</h3>
+      <div id="home-actions"></div>
+      <a href="#economies" class="link">Toutes les pistes →</a>
+    </div>
+    <div class="card"><h3>Ce qu'il me reste chaque mois <small>(revenus − dépenses)</small></h3><div class="chart" style="height:180px"><canvas id="chart-home"></canvas></div></div>
+    <div class="row center home-links"><a class="btn" href="#tableau">📊 Tableau de bord</a><a class="btn" href="#budgets">🎯 Budgets</a></div>
+    <p class="muted center" id="install-hint"></p>
+  </section>
+
   <!-- TABLEAU DE BORD -->
   <section id="tableau" class="tab">
     <div id="empty-state" class="card empty hidden">
@@ -108,7 +150,13 @@
   <!-- COMPTES -->
   <section id="comptes" class="tab hidden">
     <div class="card">
-      <h3>Relier une banque (Open Banking DSP2)</h3>
+      <h3>Mes banques</h3>
+      <p class="muted">Reliez votre banque en un clic (connexion officielle Open Banking, en lecture seule) ou importez son fichier CSV.</p>
+      <div class="bank-presets" id="bank-presets"></div>
+      <div id="bank-preset-result"></div>
+    </div>
+    <div class="card">
+      <h3>Relier une autre banque</h3>
       <p class="muted">Connexion sécurisée et en lecture seule : vous vous identifiez sur le site de votre banque, l'application ne voit jamais vos identifiants.</p>
       <div class="row">
         <select id="provider"></select>
@@ -146,7 +194,8 @@
   </section>
 </main>
 
-<footer class="muted">Vos données restent sur votre ordinateur (base SQLite locale). Les pistes d'économies sont indicatives.</footer>
+<footer class="muted">Vos données restent sur votre ordinateur (base SQLite locale). Les pistes d'économies sont indicatives.
+  <span id="logout" class="hidden"> · <a href="/deconnexion">Se déconnecter</a></span></footer>
 <script src="/static/app.js"></script>
 </body>
 </html>

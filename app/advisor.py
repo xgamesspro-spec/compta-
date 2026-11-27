@@ -5,6 +5,8 @@ Toutes les estimations sont prudentes et basées sur vos propres moyennes mensue
 """
 from __future__ import annotations
 
+import calendar
+import re
 import statistics
 from collections import defaultdict
 from datetime import date
@@ -42,6 +44,12 @@ def _insight(kind: str, title: str, detail: str, saving: float = 0.0, priority: 
         "category": category,
         "actions": actions or [],
     }
+
+
+def insight_key(i: dict) -> str:
+    """Identifiant stable d'une piste (indépendant des montants qui varient d'un mois à l'autre)."""
+    title = re.sub(r"[^a-z ]", " ", normalize(i["title"]))
+    return i["type"] + ":" + "-".join(title.split())
 
 
 def _has(text: str, words: list[str]) -> bool:
@@ -211,7 +219,6 @@ def insights() -> dict:
     cur = date.today().strftime("%Y-%m")
     cur_spend = {c["category"]: c["total"] for c in analytics.by_category(f"{cur}-01")}
     day = date.today().day
-    import calendar
     days_in = calendar.monthrange(date.today().year, date.today().month)[1]
     for b in db.rows("SELECT * FROM budgets"):
         spent = cur_spend.get(b["category"], 0)
@@ -284,8 +291,12 @@ def insights() -> dict:
                                 f"{n} prélèvements de {_fmt(-amount)} le même mois. Vérifiez et demandez un remboursement si besoin.",
                                 saving=0, priority=1, category="Abonnements"))
 
-    out.sort(key=lambda i: (i["priority"], -i["monthly_saving"]))
-    total_saving = sum(i["monthly_saving"] for i in out)
+    adopted = db.get_setting("adopted", {})
+    for i in out:
+        i["key"] = insight_key(i)
+        i["adopted"] = i["key"] in adopted
+    out.sort(key=lambda i: (i["adopted"], i["priority"], -i["monthly_saving"]))
+    total_saving = sum(i["monthly_saving"] for i in out if not i["adopted"])
     return {
         "reference_months": months,
         "avg_income": round(income, 2),
@@ -294,4 +305,92 @@ def insights() -> dict:
         "potential_yearly_saving": round(total_saving * 12, 2),
         "insights": out,
         "note": None if nb else "Moins d'un mois complet de données : les estimations porteront sur le mois en cours.",
+    }
+
+
+# --- Suivi des économies réalisées ------------------------------------------------------------
+def adopt(key: str) -> dict:
+    """Marque une piste comme « faite » : son économie mensuelle est comptée à partir d'aujourd'hui."""
+    found = next((i for i in insights()["insights"] if i["key"] == key), None)
+    if not found:
+        raise KeyError(key)
+    adopted = db.get_setting("adopted", {})
+    adopted[key] = {"title": found["title"], "monthly_saving": found["monthly_saving"],
+                    "since": date.today().isoformat(), "type": found["type"]}
+    db.set_setting("adopted", adopted)
+    return adopted[key]
+
+
+def unadopt(key: str) -> None:
+    adopted = db.get_setting("adopted", {})
+    adopted.pop(key, None)
+    db.set_setting("adopted", adopted)
+
+
+def _months_between(since: str, today: date) -> float:
+    d = date.fromisoformat(since)
+    return max((today - d).days, 0) / 30.44
+
+
+def savings() -> dict:
+    """Tout ce qu'il faut pour l'écran « Mes économies » (pensé pour le téléphone)."""
+    today = date.today()
+    ins = insights()
+    avg = ins["avg_expenses"] or None
+    days_in = calendar.monthrange(today.year, today.month)[1]
+    cur = today.strftime("%Y-%m")
+
+    month_txs = analytics._txs(f"{cur}-01")
+    spent = sum(-t["amount"] for t in month_txs if t["category"] not in NON_DEPENSES)
+    income = sum(t["amount"] for t in month_txs if t["category"] == "Revenus")
+    to_savings = sum(-t["amount"] for t in month_txs
+                     if t["category"] == "Épargne & virements internes" and t["amount"] < 0)
+    # Dépensé à la même date les mois précédents (le loyer du début de mois est ainsi bien pris en compte)
+    expected = None
+    ref = ins["reference_months"]
+    if ref:
+        totals = []
+        for m in ref:
+            y, mo = int(m[:4]), int(m[5:])
+            last_day = min(today.day, calendar.monthrange(y, mo)[1])
+            txs = analytics._txs(f"{m}-01", f"{m}-{last_day:02d}")
+            totals.append(sum(-t["amount"] for t in txs if t["category"] not in NON_DEPENSES))
+        expected = sum(totals) / len(totals)
+    projected = (spent + (avg - expected)) if (avg is not None and expected is not None) else None
+
+    adopted = db.get_setting("adopted", {})
+    adopted_list = []
+    for key, a in adopted.items():
+        months = _months_between(a["since"], today)
+        adopted_list.append({**a, "key": key, "months": round(months, 1),
+                             "cumulated": round(a["monthly_saving"] * months, 2)})
+    adopted_list.sort(key=lambda a: -a["monthly_saving"])
+
+    history = analytics.monthly_summary(7)
+    savings_accounts = db.rows("SELECT name, balance FROM accounts WHERE kind = 'epargne'")
+    return {
+        "today": today.isoformat(),
+        "month": {
+            "key": cur,
+            "day": today.day,
+            "days": days_in,
+            "spent": round(spent, 2),
+            "income": round(income, 2),
+            "to_savings": round(to_savings, 2),
+            "average": avg,
+            "expected_by_today": round(expected, 2) if expected is not None else None,
+            # > 0 : vous dépensez moins que d'habitude à cette date du mois
+            "ahead": round(expected - spent, 2) if expected is not None else None,
+            "projected": round(projected, 2) if projected is not None else None,
+        },
+        "potential_monthly": ins["potential_monthly_saving"],
+        "potential_yearly": ins["potential_yearly_saving"],
+        "adopted": adopted_list,
+        "adopted_monthly": round(sum(a["monthly_saving"] for a in adopted_list), 2),
+        "adopted_cumulated": round(sum(a["cumulated"] for a in adopted_list), 2),
+        "savings_balance": round(sum(a["balance"] or 0 for a in savings_accounts), 2),
+        "savings_accounts": savings_accounts,
+        "history": [{"month": h["month"], "net": h["net"], "saved": h["saved"], "savings_rate": h["savings_rate"]}
+                    for h in history],
+        "insights": ins["insights"],
     }
