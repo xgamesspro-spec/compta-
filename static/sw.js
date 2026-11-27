@@ -1,5 +1,5 @@
 // Service worker : l'appli s'ouvre même sans connexion, avec les dernières données affichées.
-const SHELL = "compta-shell-v2";
+const SHELL = "compta-shell-v3";
 const DATA = "compta-data-v1";
 const ASSETS = ["/", "/static/style.css", "/static/app.js", "/static/vendor/chart.umd.js",
   "/static/manifest.webmanifest", "/static/icons/icon-192.png", "/static/icons/apple-touch-icon.png"];
@@ -14,7 +14,8 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
-  if (url.pathname.startsWith("/callback/") || url.pathname.startsWith("/connexion") || url.pathname.endsWith(".csv")) return;
+  if (url.pathname.startsWith("/callback/") || url.pathname.startsWith("/connexion") || url.pathname.startsWith("/configuration")
+      || url.pathname.startsWith("/deconnexion") || url.pathname.startsWith("/api/securite") || url.pathname.endsWith(".csv")) return;
   // Réseau d'abord (données fraîches), cache en secours (hors connexion)
   e.respondWith(fetch(e.request).then((res) => {
     if (res.ok) {

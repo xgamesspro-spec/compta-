@@ -62,7 +62,7 @@
       <a href="#economies" class="link">Toutes les pistes →</a>
     </div>
     <div class="card"><h3>Ce qu'il me reste chaque mois <small>(revenus − dépenses)</small></h3><div class="chart" style="height:180px"><canvas id="chart-home"></canvas></div></div>
-    <div class="row center home-links"><a class="btn" href="#tableau">📊 Tableau de bord</a><a class="btn" href="#budgets">🎯 Budgets</a></div>
+    <div class="row center home-links"><a class="btn" href="#tableau">📊 Tableau de bord</a><a class="btn" href="#budgets">🎯 Budgets</a><a class="btn" href="#securite">🔐 Sécurité</a></div>
     <p class="muted center" id="install-hint"></p>
   </section>
 
@@ -147,6 +147,36 @@
     </div>
   </section>
 
+  <!-- SÉCURITÉ -->
+  <section id="securite" class="tab hidden">
+    <div id="sec-warnings"></div>
+    <div class="card">
+      <h3>📱 Double authentification</h3>
+      <p class="muted">En plus du mot de passe, un code à 6 chiffres qui change toutes les 30 secondes, généré par votre iPhone
+        (app « Mots de passe » / Trousseau iCloud, Google Authenticator…). Même si quelqu'un vole votre mot de passe, il ne pourra pas se connecter.</p>
+      <div id="totp-box"></div>
+    </div>
+    <div class="card">
+      <h3>💻 Appareils connectés</h3>
+      <p class="muted">Chaque appareil reste connecté 90 jours après sa dernière utilisation. Déconnectez tout appareil que vous ne reconnaissez pas ou que vous avez perdu.</p>
+      <div class="table-wrap"><table class="table" id="sessions"></table></div>
+      <div class="row mt"><button class="btn" id="btn-revoke-others">Déconnecter tous les autres appareils</button><a class="btn" href="/deconnexion" id="btn-logout">Me déconnecter</a></div>
+    </div>
+    <div class="card">
+      <h3>🔑 Changer le mot de passe</h3>
+      <p class="muted">Tous les autres appareils seront déconnectés.</p>
+      <form id="pw-form" class="row">
+        <input type="password" name="current" autocomplete="current-password" placeholder="Mot de passe actuel" required>
+        <input type="password" name="new" autocomplete="new-password" placeholder="Nouveau (10 caractères min.)" minlength="10" required>
+        <button class="btn primary">Changer</button>
+      </form>
+    </div>
+    <div class="card">
+      <h3>📜 Journal de sécurité</h3>
+      <div class="table-wrap"><table class="table" id="sec-events"></table></div>
+    </div>
+  </section>
+
   <!-- COMPTES -->
   <section id="comptes" class="tab hidden">
     <div class="card">
@@ -189,13 +219,13 @@
       <div class="table-wrap"><table class="table" id="accounts"></table></div>
       <h3 class="mt">Connexions bancaires</h3>
       <div class="table-wrap"><table class="table" id="connections"></table></div>
-      <div class="row mt"><button class="btn" id="btn-demo2">Ajouter la banque de démo</button></div>
+      <div class="row mt"><button class="btn" id="btn-demo2">Ajouter la banque de démo</button><a class="btn" href="#securite">🔐 Sécurité</a></div>
     </div>
   </section>
 </main>
 
 <footer class="muted">Vos données restent sur votre ordinateur (base SQLite locale). Les pistes d'économies sont indicatives.
-  <span id="logout" class="hidden"> · <a href="/deconnexion">Se déconnecter</a></span></footer>
+  <span id="logout"> · <a href="#securite">Sécurité</a> · <a href="/deconnexion" class="logout-link">Se déconnecter</a></span></footer>
 <script src="/static/app.js"></script>
 </body>
 </html>

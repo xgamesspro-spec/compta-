@@ -41,21 +41,22 @@ python -m uvicorn app.main:app --port 8000
 
 L'appli s'installe comme une vraie application : icône sur l'écran d'accueil, plein écran, barre d'onglets en bas, écran **Accueil** dédié à vos économies. Les données restent sur votre ordinateur, l'iPhone vient les consulter.
 
-1. Dans le fichier `.env`, choisissez un mot de passe : `COMPTA_MOT_DE_PASSE=un-mot-de-passe-solide`
-2. Lancez l'appli en mode iPhone :
-   - **Windows** : double-cliquez sur `lancer-iphone.bat`
-   - **macOS / Linux** : `./lancer.sh iphone`
+**Méthode recommandée (chiffrée, marche partout) : Tailscale**
 
-   L'adresse à ouvrir s'affiche (ex. `http://192.168.1.20:8000`).
-3. Sur l'iPhone, **connecté au même Wi-Fi**, ouvrez cette adresse dans **Safari** et entrez le mot de passe.
-4. Touchez **Partager** (carré avec flèche) → **« Sur l'écran d'accueil »** → **Ajouter**.
+1. Lancez Compta sur l'ordinateur (`lancer.bat` ou `./lancer.sh`), ouvrez <http://localhost:8000> et **créez votre mot de passe** (10 caractères minimum).
+2. Installez [Tailscale](https://tailscale.com) (gratuit) sur l'ordinateur **et** sur l'iPhone, connectez-les au même compte.
+3. Sur l'ordinateur, dans un terminal : `tailscale serve --bg 8000`. Tailscale affiche une adresse du type `https://mon-pc.xxxx.ts.net`.
+4. Sur l'iPhone, ouvrez cette adresse dans **Safari**, connectez-vous, puis **Partager** (carré avec flèche) → **« Sur l'écran d'accueil »** → **Ajouter**.
 
-L'icône **Compta** apparaît sur l'écran d'accueil. La connexion est mémorisée pendant 1 an.
+Avec Tailscale, la connexion est **chiffrée (HTTPS)** et l'appli n'est visible **que de vos appareils**, chez vous comme en 4G. Hors connexion, l'appli affiche les dernières données consultées.
+
+**Méthode simple (Wi-Fi de la maison uniquement, non chiffrée)**
+
+Lancez `lancer-iphone.bat` (Windows) ou `./lancer.sh iphone` (macOS / Linux) : l'adresse à ouvrir dans Safari s'affiche (ex. `http://192.168.1.20:8000`). ⚠️ Sur ce mode, les échanges circulent en clair sur le Wi-Fi : à réserver à un réseau domestique de confiance.
 
 **Bon à savoir**
-- L'ordinateur doit être allumé avec l'appli lancée. Hors connexion, l'appli affiche les dernières données consultées *(uniquement en HTTPS, voir ci-dessous)*.
+- L'ordinateur doit être allumé avec l'appli lancée.
 - Faites la **liaison des banques depuis l'ordinateur** (le retour de la banque se fait vers `localhost`).
-- **Hors de chez vous** : installez [Tailscale](https://tailscale.com) (gratuit) sur l'ordinateur et l'iPhone, puis lancez `tailscale serve 8000` sur l'ordinateur. Vous obtenez une adresse HTTPS privée (`https://mon-pc.xxx.ts.net`), accessible uniquement depuis vos appareils, à utiliser à l'étape 3.
 - Les banques sont synchronisées automatiquement toutes les 6 h tant que l'appli tourne (`COMPTA_SYNCHRO_AUTO_HEURES`).
 
 ### L'écran Accueil : voir ses économies
@@ -113,16 +114,33 @@ ANTHROPIC_API_KEY=sk-ant-...
 ```
 Un bouton « Obtenir un plan d'action » apparaît dans l'onglet **Économies**. Chaque demande est facturée par Anthropic (quelques centimes).
 
-## Sécurité et confidentialité
+## 🔐 Sécurité
 
-- Par défaut, le serveur écoute uniquement sur `127.0.0.1` (votre machine). Le mode iPhone (`lancer.sh iphone`) l'ouvre à votre réseau local et **exige** `COMPTA_MOT_DE_PASSE`. N'ouvrez jamais le port 8000 sur Internet (box) : utilisez Tailscale.
-- La liaison bancaire est **en lecture seule** : aucune opération ne peut être initiée.
-- `data/`, `.env` et les fichiers `.pem` sont exclus de Git (`.gitignore`). Ne les partagez pas.
-- Les pistes d'économies sont des estimations indicatives, pas des conseils financiers réglementés.
+Onglet **Sécurité** (lien en bas de chaque page) : alertes, double authentification, appareils connectés, changement de mot de passe, journal.
+
+| Protection | Détail |
+|---|---|
+| **Mot de passe obligatoire** | Créé au premier lancement, **uniquement depuis l'ordinateur** (un iPhone ou un autre appareil du réseau ne peut pas le définir à votre place). Stocké **haché** (scrypt), jamais en clair. 10 caractères minimum, mots de passe trop simples refusés. |
+| **Double authentification** | Code à 6 chiffres généré par l'iPhone (app Mots de passe / Trousseau iCloud, Google Authenticator…). Un code déjà utilisé est refusé. Quand elle est active, l'accès par mot de passe seul (scripts) est coupé. |
+| **Anti force brute** | 5 essais ratés en 15 min → blocage 15 min ; 10 en 1 h → blocage 1 h ; plafond global contre les attaques venant de nombreuses adresses. |
+| **Appareils révocables** | Chaque appareil a sa propre session (jeton aléatoire, seul son hash est stocké), qui expire après 90 jours sans utilisation. iPhone perdu ou volé → **Déconnecter** depuis l'ordinateur. Changer le mot de passe déconnecte tous les autres appareils. La déconnexion efface aussi les données gardées hors connexion sur l'appareil. |
+| **Journal de sécurité** | Connexions, échecs, blocages, changements, avec adresse et type d'appareil. |
+| **Protection du navigateur** | Contrôle de l'adresse du site (bloque le « DNS rebinding » : un site piégé ne peut pas lire vos données sur `localhost`), refus des actions venant d'un autre site (CSRF), cookie `HttpOnly` + `SameSite` (+ `Secure` en HTTPS), en-têtes CSP, anti-iframe, HSTS en HTTPS. |
+| **Fichiers** | Base de données, clé bancaire `.pem` et `.env` rendus lisibles par vous seul (macOS / Linux). Exclus de Git. |
+| **Divers** | Liaison bancaire en lecture seule ; lien de retour de la banque à usage unique (1 h) ; import limité à 10 Mo ; documentation `/docs` de l'API désactivée par défaut. |
+
+**À faire de votre côté**
+1. Activez la **double authentification** (onglet Sécurité).
+2. Utilisez **Tailscale** pour l'iPhone plutôt que le mode Wi-Fi en clair. **N'ouvrez jamais le port 8000 sur votre box Internet.**
+3. Activez le **chiffrement du disque** de l'ordinateur (BitLocker sur Windows, FileVault sur Mac) : la base de données n'est pas chiffrée par l'appli elle-même.
+4. Sauvegardez le dossier `data/` sur un support chiffré.
+5. Mot de passe oublié : arrêtez l'appli, supprimez la clé `auth` de la base (`sqlite3 data/compta.db "DELETE FROM settings WHERE key='auth'; DELETE FROM sessions;"`), relancez et recréez-le depuis l'ordinateur.
+
+Les pistes d'économies sont des estimations indicatives, pas des conseils financiers réglementés.
 
 ## API REST
 
-L'interface s'appuie sur une API que vous pouvez utiliser depuis vos propres scripts (documentation interactive : <http://localhost:8000/docs>).
+L'interface s'appuie sur une API que vous pouvez utiliser depuis vos propres scripts (documentation interactive sur `/docs` en ajoutant `COMPTA_DOCS_API=1` dans `.env`). Depuis un script : `curl -u moi:motdepasse http://localhost:8000/api/overview` (désactivé si la double authentification est active).
 
 | Méthode | Route | Rôle |
 |---|---|---|
@@ -152,6 +170,7 @@ app/
   analytics.py       synthèses, détection des abonnements
   advisor.py         moteur de pistes d'économies
   ai_advisor.py      conseiller IA (optionnel)
+  security.py        mot de passe, sessions, double authentification, protections
   sync.py            liaison et synchronisation des banques
   banks.py           connecteurs Crédit Mutuel, BoursoBank, Revolut
   providers/         connecteurs : enablebanking, gocardless, demo

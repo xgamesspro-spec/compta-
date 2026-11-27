@@ -5,11 +5,9 @@ import asyncio
 from contextlib import asynccontextmanager
 import base64
 import csv
-import hashlib
-import hmac
+import html
 import io
 import os
-import secrets
 import threading
 import time
 from datetime import date
@@ -20,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import advisor, ai_advisor, analytics, banks, config, db, sync
+from . import advisor, ai_advisor, analytics, banks, config, db, security, sync
 from .categorizer import CATEGORIES, categorize
 from .importers.files import ImportErreur, _decode, detect_bank, parse_file
 from .providers import registry
@@ -52,90 +50,316 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="Compta — gestion de budget", version="1.1", lifespan=lifespan)
+app = FastAPI(title="Compta — gestion de budget", version="1.2", lifespan=lifespan,
+              # documentation interactive de l'API désactivée par défaut (surface d'attaque en moins)
+              docs_url="/docs" if os.environ.get("COMPTA_DOCS_API") == "1" else None, redoc_url=None,
+              openapi_url="/openapi.json" if os.environ.get("COMPTA_DOCS_API") == "1" else None)
 db.init()
+if security.migrate_env_password():
+    print("🔐 Mot de passe repris du fichier .env et stocké haché : vous pouvez supprimer COMPTA_MOT_DE_PASSE de .env.")
+for _f in security.harden_files():
+    print(f"🔐 Permissions restreintes : {_f}")
 
 
-# --- Mot de passe (COMPTA_MOT_DE_PASSE) -----------------------------------------------------------
-# Obligatoire dès que l'appli est ouverte au réseau (iPhone). La session est gardée dans un cookie
-# car une appli ajoutée à l'écran d'accueil de l'iPhone ne sait pas afficher la fenêtre « Basic ».
-SESSION_COOKIE = "compta_session"
-PUBLIC_PREFIXES = ("/callback/", "/connexion", "/static/", "/sw.js", "/manifest.webmanifest", "/favicon")
+# --- Sécurité ------------------------------------------------------------------------------------------
+# Mot de passe obligatoire (haché scrypt), sessions révocables, double authentification facultative,
+# limitation des tentatives, contrôle de l'hôte (anti DNS rebinding), contrôle d'origine (anti CSRF),
+# en-têtes de sécurité du navigateur.
+SESSION_COOKIE = security.SESSION_COOKIE
+PUBLIC_PREFIXES = ("/callback/", "/connexion", "/configuration", "/static/", "/sw.js", "/manifest.webmanifest", "/favicon")
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+MAX_UPLOAD = 10 * 1024 * 1024
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; "
+       "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
 
-def _session_token(password: str) -> str:
-    return hmac.new(password.encode(), b"compta-session-v1", hashlib.sha256).hexdigest()
+def _security_headers(response: Response, request: Request) -> Response:
+    h = response.headers
+    h.setdefault("Content-Security-Policy", CSP)
+    h["X-Content-Type-Options"] = "nosniff"
+    h["X-Frame-Options"] = "DENY"
+    # « same-origin » : rien n'est envoyé aux autres sites, mais les formulaires gardent une Origin vérifiable
+    h["Referrer-Policy"] = "same-origin"
+    h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+    if security.is_https(request):
+        h["Strict-Transport-Security"] = "max-age=31536000"
+        h["Cross-Origin-Opener-Policy"] = "same-origin"  # ignoré par les navigateurs en http
+    if request.url.path.startswith("/api/") or request.url.path in ("/", "/connexion", "/configuration"):
+        h["Cache-Control"] = "no-store"
+    return response
 
 
-def _authorized(request: Request, password: str) -> bool:
-    cookie = request.cookies.get(SESSION_COOKIE, "")
-    if cookie and secrets.compare_digest(cookie, _session_token(password)):
-        return True
+def _same_origin(request: Request) -> bool:
+    """Refuse les actions déclenchées depuis un autre site (CSRF)."""
+    origin = request.headers.get("origin") or request.headers.get("referer")
+    if not origin:
+        return True  # client hors navigateur (script, curl) : protégé par le cookie / mot de passe
+    return urlparse(origin).netloc.lower() == (request.headers.get("host") or "").lower()
+
+
+def current_session(request: Request) -> dict | None:
+    return security.get_session(request.cookies.get(SESSION_COOKIE))
+
+
+def _basic_auth_ok(request: Request) -> bool:
+    """Pour vos scripts : curl -u moi:motdepasse … (refusé si la double authentification est active)."""
     header = request.headers.get("authorization", "")
-    if header.startswith("Basic "):  # pour vos scripts : curl -u moi:motdepasse …
-        try:
-            _, _, given = base64.b64decode(header[6:]).decode().partition(":")
-            return secrets.compare_digest(given, password)
-        except Exception:
-            return False
+    if not header.startswith("Basic ") or security.totp_enabled():
+        return False
+    ip = security.client_ip(request)
+    if security.lockout_remaining(ip):
+        return False
+    try:
+        _, _, given = base64.b64decode(header[6:]).decode().partition(":")
+    except Exception:
+        return False
+    if security.check_password(given):
+        return True
+    security.record_failure(ip)
+    security.log_event("echec_api", request, "Mot de passe incorrect (accès API)")
     return False
 
 
+def _deny(request: Request, status: int, message: str):
+    if request.url.path.startswith("/api/"):
+        return JSONResponse({"detail": message}, status_code=status)
+    return HTMLResponse(_page("Accès refusé", f'<p class="neg">{html.escape(message)}</p>'), status_code=status)
+
+
 @app.middleware("http")
-async def require_password(request: Request, call_next):
-    password = os.environ.get("COMPTA_MOT_DE_PASSE")
+async def security_layer(request: Request, call_next):
     path = request.url.path
-    if password and not path.startswith(PUBLIC_PREFIXES) and not _authorized(request, password):
-        if path.startswith("/api/"):
-            return JSONResponse({"detail": "Connexion requise"}, status_code=401)
-        return RedirectResponse("/connexion", status_code=303)
-    return await call_next(request)
+    if not security.allowed_host(request.headers.get("host")):
+        return _security_headers(_deny(request, 400, "Adresse non autorisée. Ajoutez-la à COMPTA_HOTES_AUTORISES dans .env."), request)
+    if request.method in UNSAFE_METHODS and not _same_origin(request):
+        security.log_event("csrf_bloque", request, path)
+        return _security_headers(_deny(request, 403, "Requête provenant d'un autre site refusée."), request)
+    if not path.startswith(PUBLIC_PREFIXES):
+        if not security.password_set():
+            if security.is_local_request(request):
+                response = (JSONResponse({"detail": "Créez d'abord votre mot de passe", "setup": True}, status_code=401)
+                            if path.startswith("/api/") else RedirectResponse("/configuration", status_code=303))
+            else:
+                response = _deny(request, 403, "Créez d'abord votre mot de passe depuis l'ordinateur où tourne Compta "
+                                               "(http://localhost:8000).")
+            return _security_headers(response, request)
+        session = current_session(request)
+        if session is None and not _basic_auth_ok(request):
+            response = (JSONResponse({"detail": "Connexion requise"}, status_code=401) if path.startswith("/api/")
+                        else RedirectResponse("/connexion", status_code=303))
+            return _security_headers(response, request)
+        request.state.session = session
+    return _security_headers(await call_next(request), request)
 
 
-LOGIN_PAGE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
+def _page(title: str, body: str) -> str:
+    return f"""<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Compta"><meta name="theme-color" content="#1a9b5c">
 <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png"><link rel="manifest" href="/manifest.webmanifest">
-<title>Compta — connexion</title><link rel="stylesheet" href="/static/style.css"></head>
-<body class="login"><form method="post" action="/connexion" class="card login-card">
-<img src="/static/icons/icon-192.png" alt="" width="72" height="72"><h2>Compta</h2>
-<p class="muted">Entrez votre mot de passe</p>{error}
+<title>Compta — {html.escape(title)}</title><link rel="stylesheet" href="/static/style.css"></head>
+<body class="login"><div class="card login-card"><img src="/static/icons/icon-192.png" alt="" width="72" height="72">
+<h2>{html.escape(title)}</h2>{body}</div></body></html>"""
+
+
+def _login_form(error: str = "") -> str:
+    code = ('<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7" '
+            'placeholder="Code à 6 chiffres" required>') if security.totp_enabled() else ""
+    err = f'<p class="neg">{html.escape(error)}</p>' if error else ""
+    return _page("Compta", f"""<p class="muted">Entrez votre mot de passe</p>{err}
+<form method="post" action="/connexion" class="login-form">
 <input type="password" name="password" autocomplete="current-password" autofocus required placeholder="Mot de passe">
-<button class="btn primary">Se connecter</button></form></body></html>"""
+{code}<button class="btn primary">Se connecter</button></form>""")
 
 
 @app.get("/connexion", response_class=HTMLResponse)
-def login_page():
-    return LOGIN_PAGE.replace("{error}", "")
+def login_page(request: Request):
+    if not security.password_set():
+        return RedirectResponse("/configuration", status_code=303)
+    if current_session(request):
+        return RedirectResponse("/", status_code=303)
+    return _login_form()
+
+
+async def _form(request: Request) -> dict:
+    body = await request.body()
+    if len(body) > 10_000:
+        raise HTTPException(413, "Formulaire trop volumineux")
+    return {k: v[0] for k, v in parse_qs(body.decode(errors="replace")).items()}
+
+
+def _login_response(request: Request, target: str = "/?app=1#accueil") -> Response:
+    token = security.create_session(security.client_ip(request), request.headers.get("user-agent"))
+    resp = RedirectResponse(target, status_code=303)
+    resp.set_cookie(SESSION_COOKIE, token, max_age=3600 * 24 * security.SESSION_DAYS, httponly=True, samesite="lax",
+                    secure=security.is_https(request), path="/")
+    return resp
 
 
 @app.post("/connexion")
 async def login(request: Request):
-    password = os.environ.get("COMPTA_MOT_DE_PASSE")
-    form = parse_qs((await request.body()).decode())
-    given = (form.get("password") or [""])[0]
-    if not password:
-        return RedirectResponse("/", status_code=303)
-    if not secrets.compare_digest(given, password):
-        await asyncio.sleep(1)  # ralentit les essais au hasard
-        return HTMLResponse(LOGIN_PAGE.replace("{error}", '<p class="neg">Mot de passe incorrect</p>'), status_code=401)
-    resp = RedirectResponse("/?app=1#accueil", status_code=303)
-    resp.set_cookie(SESSION_COOKIE, _session_token(password), max_age=3600 * 24 * 365, httponly=True,
-                    samesite="lax", secure=request.url.scheme == "https")
-    return resp
+    if not security.password_set():
+        return RedirectResponse("/configuration", status_code=303)
+    ip = security.client_ip(request)
+    wait = security.lockout_remaining(ip)
+    if wait:
+        security.log_event("bloque", request, f"Tentative pendant un blocage ({wait} s)")
+        return HTMLResponse(_login_form(f"Trop d'essais. Réessayez dans {max(1, wait // 60)} min."), status_code=429)
+    form = await _form(request)
+    ok = security.check_password(form.get("password", ""))
+    if ok and security.totp_enabled():
+        ok = security.totp_verify(form.get("code", ""))
+        if not ok:
+            security.record_failure(ip)
+            security.log_event("echec_2fa", request, "Code de double authentification incorrect")
+            await asyncio.sleep(1)
+            return HTMLResponse(_login_form("Code incorrect ou expiré."), status_code=401)
+    if not ok:
+        security.record_failure(ip)
+        security.log_event("echec", request, "Mot de passe incorrect")
+        await asyncio.sleep(1)
+        return HTMLResponse(_login_form("Mot de passe incorrect."), status_code=401)
+    security.clear_failures(ip)
+    security.log_event("connexion", request, "Connexion réussie" + (" (2FA)" if security.totp_enabled() else ""))
+    return _login_response(request)
+
+
+SETUP_FORM = """<p class="muted">Première utilisation : choisissez le mot de passe qui protégera vos comptes
+(au moins {min} caractères). Il vous sera demandé sur l'iPhone.</p>{err}
+<form method="post" action="/configuration" class="login-form">
+<input type="password" name="password" autocomplete="new-password" required minlength="{min}" placeholder="Nouveau mot de passe">
+<input type="password" name="confirm" autocomplete="new-password" required minlength="{min}" placeholder="Confirmez le mot de passe">
+<button class="btn primary">Créer mon mot de passe</button></form>"""
+
+
+@app.get("/configuration", response_class=HTMLResponse)
+def setup_page(request: Request):
+    if security.password_set():
+        return RedirectResponse("/connexion", status_code=303)
+    if not security.is_local_request(request):
+        return _deny(request, 403, "Créez le mot de passe depuis l'ordinateur où tourne Compta (http://localhost:8000).")
+    return _page("Bienvenue", SETUP_FORM.format(min=security.MIN_PASSWORD_LENGTH, err=""))
+
+
+@app.post("/configuration")
+async def setup(request: Request):
+    if security.password_set():
+        return RedirectResponse("/connexion", status_code=303)
+    if not security.is_local_request(request):
+        return _deny(request, 403, "Créez le mot de passe depuis l'ordinateur où tourne Compta.")
+    form = await _form(request)
+    pw = form.get("password", "")
+    problem = "Les deux mots de passe sont différents." if pw != form.get("confirm") else security.password_problem(pw)
+    if problem:
+        err = f'<p class="neg">{html.escape(problem)}</p>'
+        return HTMLResponse(_page("Bienvenue", SETUP_FORM.format(min=security.MIN_PASSWORD_LENGTH, err=err)), status_code=400)
+    security.set_password(pw)
+    security.log_event("mot_de_passe", request, "Mot de passe créé")
+    return _login_response(request)
 
 
 @app.get("/deconnexion")
-def logout():
+def logout(request: Request):
+    session = getattr(request.state, "session", None)
+    if session:
+        security.delete_session(session["id"])
+        security.log_event("deconnexion", request, "Déconnexion")
     resp = RedirectResponse("/connexion", status_code=303)
-    resp.delete_cookie(SESSION_COOKIE)
+    resp.delete_cookie(SESSION_COOKIE, path="/")
+    resp.headers["Clear-Site-Data"] = '"cache", "storage"'  # efface aussi les données gardées hors ligne
     return resp
 
 
+# --- Écran « Sécurité » --------------------------------------------------------------------------------
 @app.get("/api/session")
-def session():
-    return {"password_protected": bool(os.environ.get("COMPTA_MOT_DE_PASSE"))}
+def session_info(request: Request):
+    return {"password_protected": True, "totp": security.totp_enabled()}
+
+
+@app.get("/api/securite")
+def security_status(request: Request):
+    current = getattr(request.state, "session", None)
+    return {
+        "totp_enabled": security.totp_enabled(),
+        "password_changed_at": db.get_setting("auth", {}).get("changed_at"),
+        "sessions": [{**s, "current": bool(current and s["id"] == current["id"])} for s in security.list_sessions()],
+        "events": security.events(40),
+        "warnings": security.warnings(request),
+    }
+
+
+def _require_password(request: Request, password: str) -> None:
+    ip = security.client_ip(request)
+    if security.lockout_remaining(ip):
+        raise HTTPException(429, "Trop d'essais, réessayez plus tard.")
+    if not security.check_password(password or ""):
+        security.record_failure(ip)
+        security.log_event("echec", request, "Mot de passe actuel incorrect (écran Sécurité)")
+        raise HTTPException(403, "Mot de passe actuel incorrect.")
+
+
+class PasswordChange(BaseModel):
+    current: str
+    new: str
+
+
+@app.post("/api/securite/mot-de-passe")
+def change_password(body: PasswordChange, request: Request):
+    _require_password(request, body.current)
+    try:
+        security.set_password(body.new)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    current = getattr(request.state, "session", None)
+    revoked = security.delete_other_sessions(current["id"] if current else None)
+    security.log_event("mot_de_passe", request, f"Mot de passe changé, {revoked} autre(s) appareil(s) déconnecté(s)")
+    return {"ok": True, "revoked": revoked}
+
+
+@app.delete("/api/securite/sessions/{session_id}")
+def revoke_session(session_id: int, request: Request):
+    security.delete_session(session_id)
+    security.log_event("revocation", request, f"Appareil n°{session_id} déconnecté")
+    return {"ok": True}
+
+
+@app.post("/api/securite/sessions/deconnecter-autres")
+def revoke_others(request: Request):
+    current = getattr(request.state, "session", None)
+    n = security.delete_other_sessions(current["id"] if current else None)
+    security.log_event("revocation", request, f"{n} autre(s) appareil(s) déconnecté(s)")
+    return {"ok": True, "revoked": n}
+
+
+@app.post("/api/securite/2fa/preparer")
+def totp_prepare():
+    if security.totp_enabled():
+        raise HTTPException(400, "La double authentification est déjà active.")
+    return security.totp_prepare()
+
+
+class CodeIn(BaseModel):
+    code: str
+    password: str = ""
+
+
+@app.post("/api/securite/2fa/activer")
+def totp_activate(body: CodeIn, request: Request):
+    if not security.totp_activate(body.code):
+        raise HTTPException(400, "Code incorrect. Vérifiez l'heure de l'iPhone et réessayez.")
+    security.log_event("2fa", request, "Double authentification activée")
+    return {"ok": True}
+
+
+@app.post("/api/securite/2fa/desactiver")
+def totp_disable(body: CodeIn, request: Request):
+    _require_password(request, body.password)
+    if not security.totp_verify(body.code):
+        raise HTTPException(403, "Code incorrect.")
+    security.totp_disable()
+    security.log_event("2fa", request, "Double authentification désactivée")
+    return {"ok": True}
 
 
 @app.get("/manifest.webmanifest")
@@ -314,7 +538,9 @@ def delete_account(acc_id: int):
 @app.post("/api/import")
 async def import_file(file: UploadFile = File(...), account_id: int | None = Form(None),
                       account_name: str | None = Form(None)):
-    data = await file.read()
+    data = await file.read(MAX_UPLOAD + 1)
+    if len(data) > MAX_UPLOAD:
+        raise HTTPException(413, "Fichier trop volumineux (10 Mo maximum).")
     try:
         txs = parse_file(file.filename or "import.csv", data)
     except ImportErreur as e:

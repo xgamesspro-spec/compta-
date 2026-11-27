@@ -3,5 +3,6 @@ uvicorn>=0.30
 httpx>=0.27
 pyjwt[crypto]>=2.8
 python-multipart>=0.0.9
+segno>=1.6           # QR code de la double authentification
 anthropic>=2.0          # optionnel : uniquement pour le conseiller IA
 pytest>=8               # pour lancer les tests

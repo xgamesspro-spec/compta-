@@ -20,9 +20,11 @@ def start_link(provider_name: str, institution_id: str, institution_name: str, c
 
 
 def complete_link(state: str, params: dict) -> dict:
-    conn = db.one("SELECT * FROM connections WHERE external_id = ? ORDER BY id DESC", (state,))
+    # Le « state » n'est utilisable qu'une fois, et seulement pour une liaison en attente (moins d'1 heure).
+    conn = db.one("""SELECT * FROM connections WHERE external_id = ? AND status = 'pending'
+                     AND created_at >= datetime('now', '-1 hour') ORDER BY id DESC""", (state,))
     if not conn:
-        raise ProviderErreur("Demande de liaison introuvable (paramètre state inconnu).")
+        raise ProviderErreur("Demande de liaison introuvable ou expirée : relancez la liaison depuis l'onglet Comptes.")
     provider = registry.get(conn["provider"])
     try:
         accounts, meta = provider.complete_link(conn["external_id"], json.loads(conn["meta"]), params)

@@ -45,7 +45,7 @@ function route() {
   if (params.get("erreur")) toast("Liaison échouée : " + params.get("erreur"), true);
   if (params.get("ok")) toast(`✅ ${params.get("ok")} compte(s) relié(s), ${params.get("nouvelles")} opérations importées`);
   if (query) history.replaceState(null, "", "#" + tab);
-  ({ accueil: loadHome, tableau: loadDashboard, economies: loadInsights, operations: loadOperations, abonnements: loadRecurring, budgets: loadBudgets, comptes: loadAccounts })[tab]?.();
+  ({ securite: loadSecurity, accueil: loadHome, tableau: loadDashboard, economies: loadInsights, operations: loadOperations, abonnements: loadRecurring, budgets: loadBudgets, comptes: loadAccounts })[tab]?.();
 }
 window.addEventListener("hashchange", route);
 
@@ -404,10 +404,69 @@ function fillAccountSelects() {
   keep("#import-account", `<option value="">➕ Nouveau compte</option>`);
 }
 
+// ---------- Sécurité ----------
+const EVENT_LABELS = { connexion: "✅ Connexion", echec: "❌ Mot de passe incorrect", echec_2fa: "❌ Code 2FA incorrect",
+  echec_api: "❌ Accès API refusé", bloque: "⛔ Tentative bloquée", deconnexion: "Déconnexion", revocation: "Appareil déconnecté",
+  mot_de_passe: "🔑 Mot de passe", "2fa": "📱 Double authentification", csrf_bloque: "⛔ Requête d'un autre site bloquée" };
+function deviceName(ua) {
+  if (!ua) return "Appareil inconnu";
+  if (/iPhone/.test(ua)) return "📱 iPhone"; if (/iPad/.test(ua)) return "📱 iPad"; if (/Android/.test(ua)) return "📱 Android";
+  if (/Mac OS/.test(ua)) return "💻 Mac"; if (/Windows/.test(ua)) return "💻 PC Windows"; if (/Linux/.test(ua)) return "💻 Linux";
+  return "🖥️ " + ua.slice(0, 30);
+}
+const dt = (s) => s ? new Date(s).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }) : "—";
+async function loadSecurity() {
+  const s = await api("/api/securite");
+  $("#sec-warnings").innerHTML = s.warnings.length
+    ? `<div class="card insight p2"><h3>À corriger</h3><ul>${s.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>`
+    : `<div class="card insight p3"><h3>✅ Tout est en ordre</h3><div class="muted">Mot de passe, double authentification et connexion chiffrée sont en place.</div></div>`;
+  $("#totp-box").innerHTML = s.totp_enabled
+    ? `<p class="pos"><b>✅ Activée</b></p><form id="totp-off" class="row"><input type="password" name="password" placeholder="Mot de passe" required autocomplete="current-password">
+       <input name="code" inputmode="numeric" placeholder="Code à 6 chiffres" required autocomplete="one-time-code"><button class="btn">Désactiver</button></form>`
+    : `<button class="btn primary" id="btn-totp-start">Activer la double authentification</button><div id="totp-setup"></div>`;
+  $("#sessions").innerHTML = `<tr><th>Appareil</th><th>Adresse</th><th>Dernière activité</th><th></th></tr>` + s.sessions.map((x) =>
+    `<tr><td>${deviceName(x.user_agent)}${x.current ? ' <span class="chip">cet appareil</span>' : ""}<br><small class="muted">connecté le ${dt(x.created_at)}</small></td>
+     <td>${esc(x.ip || "")}</td><td>${dt(x.last_seen)}</td>
+     <td class="num">${x.current ? "" : `<button class="btn small" data-revoke="${x.id}">Déconnecter</button>`}</td></tr>`).join("");
+  $("#sec-events").innerHTML = `<tr><th>Date</th><th>Événement</th><th>Adresse</th></tr>` + s.events.map((e) =>
+    `<tr><td>${dt(e.at)}</td><td>${EVENT_LABELS[e.kind] || esc(e.kind)}<br><small class="muted">${esc(e.detail || "")} ${e.user_agent ? "· " + deviceName(e.user_agent) : ""}</small></td><td>${esc(e.ip || "")}</td></tr>`).join("");
+}
+document.addEventListener("click", async (e) => {
+  try {
+    if (e.target.id === "btn-totp-start") {
+      const t = await api("/api/securite/2fa/preparer", { method: "POST" });
+      $("#totp-setup").innerHTML = `<div class="preset-panel">
+        <p><b>Sur l'iPhone :</b> <a href="${esc(t.uri)}">touchez ici</a> pour l'ajouter directement à l'app Mots de passe,
+        ou scannez ce QR code avec l'appareil photo depuis l'ordinateur.</p>
+        ${t.qr ? `<img src="${t.qr}" alt="QR code" width="200" height="200" class="qr">` : ""}
+        <p class="muted">Clé à saisir à la main si besoin : <code>${esc(t.secret)}</code></p>
+        <form id="totp-on" class="row"><input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code affiché (6 chiffres)" required>
+        <button class="btn primary">Valider</button></form></div>`;
+    }
+    if (e.target.dataset.revoke) { await api(`/api/securite/sessions/${e.target.dataset.revoke}`, { method: "DELETE" }); toast("Appareil déconnecté"); loadSecurity(); }
+    if (e.target.id === "btn-revoke-others") {
+      if (!confirm("Déconnecter tous les autres appareils ? Ils devront se reconnecter avec le mot de passe.")) return;
+      const r = await api("/api/securite/sessions/deconnecter-autres", { method: "POST" }); toast(`${r.revoked} appareil(s) déconnecté(s)`); loadSecurity();
+    }
+    if (e.target.classList.contains("logout-link") || e.target.id === "btn-logout") {
+      e.preventDefault();  // efface aussi les données gardées hors connexion sur cet appareil
+      if (window.caches) for (const k of await caches.keys()) await caches.delete(k);
+      location.href = "/deconnexion";
+    }
+  } catch (err) { toast(err.message, true); }
+});
+document.addEventListener("submit", async (e) => {
+  const f = e.target, data = Object.fromEntries(new FormData(f));
+  try {
+    if (f.id === "totp-on") { e.preventDefault(); await api("/api/securite/2fa/activer", { method: "POST", body: data }); toast("🔐 Double authentification activée"); loadSecurity(); }
+    if (f.id === "totp-off") { e.preventDefault(); await api("/api/securite/2fa/desactiver", { method: "POST", body: data }); toast("Double authentification désactivée"); loadSecurity(); }
+    if (f.id === "pw-form") { e.preventDefault(); const r = await api("/api/securite/mot-de-passe", { method: "POST", body: data }); f.reset(); toast(`Mot de passe changé (${r.revoked} autre(s) appareil(s) déconnecté(s))`); loadSecurity(); }
+  } catch (err) { toast(err.message, true); }
+});
+
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
 
 (async function init() {
-  api("/api/session").then((r) => $("#logout").classList.toggle("hidden", !r.password_protected)).catch(() => {});
   CATEGORIES = await api("/api/categories");
   const catOpts = CATEGORIES.map((c) => `<option>${esc(c)}</option>`).join("");
   $("#f-cat").insertAdjacentHTML("beforeend", catOpts);

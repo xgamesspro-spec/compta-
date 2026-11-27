@@ -105,22 +105,3 @@ def test_savings_tracking(client):
     client.delete(f"/api/savings/adopted/{first['key']}")
     assert client.get("/api/savings").json()["adopted"] == []
     assert client.post("/api/savings/adopted", json={"key": "inconnu"}).status_code == 404
-
-
-def test_iphone_login_flow(client, monkeypatch):
-    monkeypatch.setenv("COMPTA_MOT_DE_PASSE", "secret")
-    # les fichiers de l'appli (icône, manifeste) restent accessibles pour l'écran d'accueil
-    assert client.get("/manifest.webmanifest").json()["display"] == "standalone"
-    assert client.get("/sw.js").status_code == 200
-    assert client.get("/static/icons/apple-touch-icon.png").status_code == 200
-    # les données non
-    assert client.get("/api/overview").status_code == 401
-    r = client.get("/", follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/connexion"
-    assert client.post("/connexion", data={"password": "faux"}, follow_redirects=False).status_code == 401
-    r = client.post("/connexion", data={"password": "secret"}, follow_redirects=False)
-    assert r.status_code == 303 and "compta_session" in r.cookies
-    assert client.get("/api/overview").status_code == 200  # le cookie est gardé par le client
-    client.get("/deconnexion")
-    client.cookies.clear()
-    assert client.get("/api/overview").status_code == 401

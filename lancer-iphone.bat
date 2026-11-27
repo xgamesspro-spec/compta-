@@ -1,5 +1,5 @@
 @echo off
-REM Rend Compta accessible depuis votre iPhone (meme Wi-Fi). Mot de passe obligatoire.
+REM Rend Compta accessible depuis votre iPhone (meme Wi-Fi).
 cd /d "%~dp0"
 if not exist .venv (
   py -3 -m venv .venv

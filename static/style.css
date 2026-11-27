@@ -133,3 +133,8 @@ body.login { display: grid; place-items: center; min-height: 100vh; padding: 16p
   .month-card .big { font-size: 30px; }
   input, select { font-size: 16px; } /* évite le zoom automatique d'iOS */
 }
+.login-form { display: grid; gap: 10px; width: 100%; }
+.qr { display: block; margin: 8px auto; border-radius: 8px; background: #fff; padding: 6px; }
+@media (max-width: 700px) {
+  #sessions th:nth-child(2), #sessions td:nth-child(2) { display: none; }
+}

@@ -91,12 +91,6 @@ def test_ai_summary_has_no_personal_identifiers(client):
     assert "FR76" not in text  # aucun IBAN envoyé
 
 
-def test_password_protection(client, monkeypatch):
-    monkeypatch.setenv("COMPTA_MOT_DE_PASSE", "secret")
-    assert client.get("/api/overview").status_code == 401
-    assert client.get("/api/overview", auth=("moi", "secret")).status_code == 200
-
-
 def test_ai_advice_request_shape(client, monkeypatch):
     """Vérifie la requête envoyée à l'API Claude, avec une réponse simulée (aucun appel réseau)."""
     import json
